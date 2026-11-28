@@ -153,7 +153,7 @@ function PathFollowingSettings{E}(;
         split_check::Union{Nothing, PathFollowing.HalfStepCheck{E}} = default_split_check(distance),
         max_refusals::Union{Nothing, Integer} = nothing,
         min_step_ulps::Integer = 4,
-        min_step::Real = 1.0e-8,
+        min_step::Real = 1 // 100_000_000,
         # Both engines' default. At growth 1.1 it took 35-68% fewer hard_games steps than the summed metric.
         step_metric::TraceGeometry{E} = default_step_metric(E),
         linear_solver::L = LinearSolve.LUFactorization(),

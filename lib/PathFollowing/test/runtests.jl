@@ -625,8 +625,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     end
 
     @testset "a predictor no longer than min_step fails ShortStep, at once or after refusals" begin
-        # The measure doubles the unit tangent, so a step of s has length 2s.
-        doubled = (_, tangent, step_length) -> 2 * step_length * sqrt(sum(abs2, tangent))
+        # A step of s has length 2s. A tangent norm would round under 1 in Float32 and shift the floor by an ulp.
+        doubled = (_, _, step_length) -> 2 * step_length
         line = CurveProblem(Line(), E[0, 0], E[1, 1])
         floored(length; overrides...) = algorithm(E; min_step = MinimumStep(doubled, E(length)), overrides...)
         tracer, outcome = step!!(unwrap(init(line, floored(1 // 2); first_step = E(1) / 4)))

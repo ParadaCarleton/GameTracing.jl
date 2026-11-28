@@ -150,22 +150,25 @@ struct GambitStepLength{R} <: Function
 end
 
 function (gambit::GambitStepLength{R})(point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E)::E where {R, E <: Real}
-    precision, precision_move = last(point), step_length * last(tangent)
-    logit_move(index::Int)::E = precision * (step_length * tangent[index]) + point[index] * precision_move
-    predictor_length = abs(precision_move)
+    predictor_length = abs(step_length * last(tangent))
     for range in gambit.ranges
         normalizer = log_normalizer(point, range)
         # The reference strategy's logit is zero at every point, so its move is zero too.
         mean_move = zero(E)
         for index in range
-            mean_move += exp(log_probability(point, index, normalizer)) * logit_move(index)
+            mean_move += exp(log_probability(point, index, normalizer)) * predictor_logit_move(point, tangent, step_length, index)
         end
         predictor_length = hypot(predictor_length, mean_move)
         for index in range
-            predictor_length = hypot(predictor_length, logit_move(index) - mean_move)
+            predictor_length = hypot(predictor_length, predictor_logit_move(point, tangent, step_length, index) - mean_move)
         end
     end
     return predictor_length
+end
+
+"""The move `dz = λ (h dw) + w (h dλ)` of logit `index` along the predictor `step_length * tangent` from `point = [w; λ]`."""
+function predictor_logit_move(point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E, index::Int)::E where {E <: Real}
+    return last(point) * (step_length * tangent[index]) + point[index] * (step_length * last(tangent))
 end
 
 """

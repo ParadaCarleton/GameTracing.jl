@@ -51,7 +51,7 @@ end
 @testset "branch_projection converges quadratically onto the branch" begin
     rng = Xoshiro(rand(RandomDevice(), UInt))
     game = LogitGame(LinearGainPass(randn(rng, 3, 3), randn(rng, 3)), float(2))
-    settings = BifurcationKitSettings{typeof(float(1))}()
+    settings = BifurcationKitSettings{typeof(float(1))}(; max_steps = STEP_BUDGET)
     on_branch = (; logits = zeros(3), precision = float(1))
     for _ in 1:10
         on_branch = branch_projection(game, on_branch.logits, on_branch.precision, settings)
@@ -124,7 +124,7 @@ end
     @test abs(only(at_fold.residual)) <= inv(float(10^10))
     @test abs(first(at_fold.jacobian)) <= inv(float(10^8)) * norm(at_fold.jacobian)
     # Newton at fixed precision meets a double root here and converges only linearly; the projection stays quadratic.
-    settings = BifurcationKitSettings{typeof(float(1))}(step_metric = TraceGeometry{typeof(float(1))}(state_weight = 2 // 5))
+    settings = BifurcationKitSettings{typeof(float(1))}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{typeof(float(1))}(state_weight = 2 // 5))
     on_branch = (; logits = [fold], precision = fold_precision)
     for direction in ([-one(fold)], [one(fold)])
         coarse = projected_residual(game, on_branch, inv(float(100)), direction, settings)

@@ -42,7 +42,7 @@ end
 Why a trace stopped short of its target precision, a Moshi sum in the trace's element type `E`, one variant per cause.
 A variant with no field of type `E` takes it explicitly: `TraceCause.NotFinite{E}(AtStart)`.
 
-- `NoConvergence(limit)`: the trace spent an opt-in budget, its `StopLimit`.
+- `NoConvergence(limit)`: the trace spent a budget, its `StopLimit`.
 - `TraceStuck(reason)`: the trace stuck for its `StuckReason`.
 - `NotFinite(stage)`: the game was not finite `AtStart` or `AtEndpoint` (`TraceStage`).
 - `Singular(stage)`: a linear solve broke `AtStart`, `MidTrace` or `AtEndpoint`.

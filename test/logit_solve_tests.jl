@@ -1,5 +1,6 @@
 using ErrorTypes: Ok, Result, is_error, unwrap, unwrap_error
 using LinearAlgebra: Diagonal
+using Moshi.Data: isa_variant
 using PathFollowing: PathFollowing
 using Random: AbstractRNG, Xoshiro
 
@@ -418,7 +419,7 @@ end
 @testset "PathFollowing's minimum step is Gambit's c_hmin on the tangent's first-order length in (log p, λ) ($element)" for element in (Float32, widen(Float32))
     @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).min_step == element(1 // 100_000_000)
     # A negative min_step that rounds to -0 in Float32 throws too.
-    for invalid in (-1, NaN, -1.0e-100)
+    for invalid in (-1, NaN32, -1 // big(10)^100)
         @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = invalid)
     end
     # At λ = 0 each binary player is uniform and its logit moves h w dλ, so d log p = ±h w dλ / 2 for its two strategies.
@@ -427,7 +428,7 @@ end
     # At λ = log 3 a gap of 1 gives p = (3/4, 1/4): dz = λ dw moves the two log probabilities by λ/4 and -3λ/4.
     @test GameTracing.GambitStepLength((1:1,))(element[1, log(3)], element[1, 0], one(element)) ≈ log(element(3)) * sqrt(element(10)) / 4
     # A move whose square overflows Float32: at λ = 0, d log p = ±w dλ / 2.
-    @test GameTracing.GambitStepLength((1:1,))(element[1.0e20, 0], element[0, 1], one(element)) ≈ sqrt(element(2)) * element(5.0e19)
+    @test GameTracing.GambitStepLength((1:1,))([exp2(element(66)), 0], element[0, 1], one(element)) ≈ sqrt(element(2)) * exp2(element(65))
     # λ dw and w dλ each pass floatmax(Float32) but cancel: the step scales each before it multiplies, so the logit stays.
     @test GameTracing.GambitStepLength((1:1,))(exp2.(element[33, 66]), [exp2(element(63)), -exp2(element(96))], exp2(element(-100))) == exp2(element(-4))
     # A floor past the opening step stops the trace before its first point.

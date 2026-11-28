@@ -1057,12 +1057,11 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         edge = unwrap(init(CurveProblem(Edge(one(E), true), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 4))
         _, landed = land!!(edge, Bound(2, E(2)), 200)
         @test unwrap_error(landed).last_refusal == SingularSystem
-        # No budget by default: the trace ends on the bound or on a failed step.
+        # The budget has no default; one the trace does not spend lets it land.
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
-        tracer, landed = land!!(tracer, bound)
+        @test_throws MethodError land!!(tracer, bound)
+        tracer, landed = land!!(tracer, bound, 1000)
         @test unwrap(landed)[2] == bound.value && tracer.steps > 2
-        _, landed = land!!(unwrap(init(CurveProblem(Edge(one(E), true), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 4)), Bound(2, E(2)))
-        @test unwrap_error(landed).last_refusal == SingularSystem
     end
 
     @testset "land_batch traces each problem as land!! does, one work item each, on Vector and JLArray storage" begin

@@ -626,7 +626,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
 
     @testset "a predictor no longer than min_step fails ShortStep, at once or after refusals" begin
         # The measure doubles the unit tangent, so a step of s has length 2s.
-        doubled = (_, tangent) -> 2 * sqrt(sum(abs2, tangent))
+        doubled = (_, tangent, step_length) -> 2 * step_length * sqrt(sum(abs2, tangent))
         line = CurveProblem(Line(), E[0, 0], E[1, 1])
         floored(length; overrides...) = algorithm(E; min_step = MinimumStep(doubled, E(length)), overrides...)
         tracer, outcome = step!!(unwrap(init(line, floored(1 // 2); first_step = E(1) / 4)))
@@ -642,7 +642,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap_error(outcome) == StepFailure.ShortStep{E}(AcceptRefused, 4)
         @test tracer.step_length == E(1) / 64
         # A NaN measure ends no trace.
-        _, step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _) -> E(NaN), one(E))); first_step = E(1) / 4)))
+        _, step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _, _) -> E(NaN), one(E))); first_step = E(1) / 4)))
         @test step.step_length == E(1) / 4
         # A negative or NaN floor would stop no step.
         for invalid in (-one(E), E(NaN))

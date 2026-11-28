@@ -104,7 +104,7 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 - `min_step_ulps`: a predictor that moves no coordinate more than this many ulps fails the trace as `TraceStuck`
   (`UnresolvedStep`), and a corrected point that moves none more fails it as `TraceStuck` (`UnmovedPoint`).
 - `min_step`: Gambit's minimum step `c_hmin`, 1e-8 (path.cc). A predictor no longer than it in Gambit's coordinates
-  `(log p, λ)`, to first order (`GambitTangentNorm`), fails the trace as `TraceStuck` (`BelowMinStep`). It judges each
+  `(log p, λ)`, to first order (`GambitStepLength`), fails the trace as `TraceStuck` (`BelowMinStep`). It judges each
   predictor before a cut at the target, as Gambit judges each step it tries. It and `min_step_ulps` both apply, so a
   trace stops at the first to fire. Zero stops only a predictor that moves nothing in Gambit's coordinates.
 - `linear_solver`: the LinearSolve.jl algorithm for the bordered systems.
@@ -188,10 +188,10 @@ function default_split_check(distance::CorrectorDistance{E})::PathFollowing.Half
     return PathFollowing.HalfStepCheck{E}(; trigger = 13 // 10, tolerance = 10 * distance.tolerance)
 end
 
-"""`min_step` in `E`; a negative or NaN one throws an `ArgumentError`."""
+"""`min_step` in `E`; a negative or NaN one throws an `ArgumentError`, before and after `E` rounds it to `-0` or NaN."""
 function nonnegative_step(::Type{E}, min_step::Real)::E where {E <: Real}
     converted = E(min_step)
-    converted >= 0 || throw(ArgumentError(lazy"min_step must be non-negative; got $min_step"))
+    min_step >= 0 && converted >= 0 || throw(ArgumentError(lazy"min_step must be non-negative; got $min_step"))
     return converted
 end
 
@@ -284,7 +284,7 @@ function path_algorithm(
         accept,
         settings.linear_solver,
         settings.min_step_ulps,
-        min_step = PathFollowing.MinimumStep(GambitTangentNorm(ranges), settings.min_step),
+        min_step = PathFollowing.MinimumStep(GambitStepLength(ranges), settings.min_step),
         settings.max_refusals,
     )
 end

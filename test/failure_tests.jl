@@ -188,6 +188,7 @@ end
 function every_step_failure(::Type{E})::Vector{PathFollowing.StepFailure.Type{E}} where {E <: Real}
     return [
         PathFollowing.StepFailure.Unresolved{E}(PathFollowing.TooFast, 2),
+        PathFollowing.StepFailure.Unmoved{E}(1),
         PathFollowing.StepFailure.TooManyRefusals(PathFollowing.PastBound, E(1 // 8), 3),
         PathFollowing.StepFailure.NotFiniteStart{E}(),
         PathFollowing.StepFailure.SingularStart{E}(),
@@ -201,6 +202,7 @@ end
     @test Set(variant_type.(failures)) == Set(variants(PathFollowing.StepFailure.Type{element}))
     @test GameTracing.path_cause.(failures) == [
         TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep),
+        TraceCause.TraceStuck{element}(GameTracing.UnmovedPoint),
         TraceCause.NoConvergence{element}(GameTracing.MaxRefusals),
         TraceCause.NotFinite{element}(GameTracing.AtStart),
         TraceCause.Singular{element}(GameTracing.AtStart),

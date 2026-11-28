@@ -26,6 +26,17 @@ function (::Line)(residual::R, jacobian::J, point::AbstractVector{E})::Tuple{R, 
     return one_row!!(residual, jacobian, point[1] - point[2], (one(E), -one(E)))
 end
 
+"""The line `y - level = x - offset`: `H = (y - level) - (x - offset)`."""
+struct ShiftedLine{E <: Real}
+    offset::E
+    level::E
+end
+
+function (line::ShiftedLine{E})(residual::R, jacobian::J, point::AbstractVector{E})::Tuple{R, J} where {E <: Real, R <: AbstractVector{E}, J <: AbstractMatrix{E}}
+    # Each difference first: at a large offset, a sum in another order rounds a small move of y away.
+    return one_row!!(residual, jacobian, (point[2] - line.level) - (point[1] - line.offset), (-one(E), one(E)))
+end
+
 """The curve `λ = u - u³` in `(u, λ)`: λ turns at a minimum, `u = -1/√3`, then at a maximum, `u = 1/√3`."""
 struct Wiggle end
 

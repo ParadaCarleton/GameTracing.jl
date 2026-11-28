@@ -18,14 +18,14 @@ struct NormalFormGains{N, A <: AbstractArray{<:Real, N}}
     # No type variables: `typeintersect` misses a Vararg's empty case (julia#63496), so an `NTuple{N, A}` method
     # compiles a vector of 2- and 3-player games as 3-player gains.
     function NormalFormGains(payoffs::Tuple)::NormalFormGains
-        N, A = length(payoffs), typeof(first(payoffs))
-        if !(payoffs isa NTuple{N, A} && A <: AbstractArray{<:Real, N})
+        players, array_type = length(payoffs), typeof(first(payoffs))
+        if !(payoffs isa NTuple{players, array_type} && array_type <: AbstractArray{<:Real, players})
             throw(ArgumentError(lazy"payoffs must be arrays of one type with one axis per player; got $(typeof.(payoffs))"))
         end
         if !allequal(size.(payoffs))
             throw(ArgumentError(lazy"every player's payoff array must have one size; got $(size.(payoffs))"))
         end
-        return new{N, A}(payoffs)
+        return new{players, array_type}(payoffs)
     end
 end
 

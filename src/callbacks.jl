@@ -80,13 +80,13 @@ struct NoiseRecord{E <: Real}
 end
 
 """
-    CorrectorState(step_length, predictor_move, correction, stalls, settled_here, noise, unresolved, reach_failure,
-        stalled_step)
+    CorrectorState(step_length, predictor_move, correction, stalls, settled_here, noise, unresolved, below_min_step,
+        reach_failure, stalled_step)
 
 The scalars a `CorrectorReach` carries between BifurcationKit's calls: the current step's `step_length` and its
 predictor's move `predictor_move` (`LogProbabilityChange`); the current solve's last `correction` in that norm, its
 non-contracting corrections in a row (`stalls`) and whether it settled (`settled_here`); and the trace's `noise`
-(`NoiseRecord`). `stalled_step` holds the `pin` and `arclength` of the PALC step whose iterate `stalled` holds
+(`NoiseRecord`); `unresolved` and `below_min_step` mark a predictor under either floor (`CorrectorReach`). `stalled_step` holds the `pin` and `arclength` of the PALC step whose iterate `stalled` holds
 (`record_stall!`), NaN before any stall.
 """
 struct CorrectorState{E <: Real}
@@ -97,6 +97,7 @@ struct CorrectorState{E <: Real}
     settled_here::Bool
     noise::NoiseRecord{E}
     unresolved::Bool
+    below_min_step::Bool
     reach_failure::@NamedTuple{precision::E, correction::E}
     stalled_step::@NamedTuple{pin::E, arclength::E}
 end
@@ -111,14 +112,15 @@ function restated(
         settled_here::Bool = state.settled_here,
         noise::NoiseRecord{E} = state.noise,
         unresolved::Bool = state.unresolved,
+        below_min_step::Bool = state.below_min_step,
         reach_failure::@NamedTuple{precision::E, correction::E} = state.reach_failure,
         stalled_step::@NamedTuple{pin::E, arclength::E} = state.stalled_step,
     )::CorrectorState{E} where {E <: Real}
-    return CorrectorState{E}(step_length, predictor_move, correction, stalls, settled_here, noise, unresolved, reach_failure, stalled_step)
+    return CorrectorState{E}(step_length, predictor_move, correction, stalls, settled_here, noise, unresolved, below_min_step, reach_failure, stalled_step)
 end
 
 """
-    CorrectorReach(accept_corrected, settings, geometry, target_precision, start, predicted, step_length, ranges)
+    CorrectorReach(accept_corrected, settings, geometry, target_precision, start, predicted, step_length, ranges, min_step)
 
 The trace's BifurcationKit `callback_newton`, which also decides the corrector's convergence: a `settled` iterate
 ends Newton's method converged (`NewtonConverged`), and a correction that fails to contract stops it (`corrected!`).
@@ -129,7 +131,8 @@ and so does any iterate whose profile is further from the predictor's than `sett
 move (`within_reach`); the step then halves. A predictor within `RESOLUTION_ULPS` ulps of each of the
 point's coordinates (`step_unresolved`) refuses that corrector and every later one (`unresolved`): no smaller step can
 add a point, so the trace ends as `TraceStuck`, or as `PrecisionExhausted` when the corrector before it stopped past its
-reach (`unresolved_noise`). On a smooth branch that distance is the branch's curvature
+reach (`unresolved_noise`). A predictor no longer than `min_step` in Gambit's coordinates (`GambitStepLength` of its
+move) does the same (`below_min_step`), and the trace ends as `TraceStuck` (`BelowMinStep`). On a smooth branch that distance is the branch's curvature
 times `ds² / 2`, so halving brings any step under it, while an iterate that lands on another branch is far from it. A converged closing point is refused the same way past `reach`, and past a
 player's KL `KL(corrected ‖ predicted)` of `settings.max_kl` over the players of `ranges` (`largest_kl`). Every move reads `ranges` (`logit_ranges`). A
 predictor that did not move has no reach to compare.
@@ -149,6 +152,7 @@ struct CorrectorReach{C, E <: Real, V <: AbstractVector{E}, R}
     stalled::V
     state::Base.RefValue{CorrectorState{E}}  # lint: ref # lint: non-public-access  by design: callback_newton returns a verdict, and its state between calls is one immutable value here (RefValue is a Ref's concrete type)
     ranges::R
+    min_step::E
 end
 
 """`check`'s `CorrectorState` after replacing the fields named in `changes`."""
@@ -231,13 +235,14 @@ function CorrectorReach(
         predicted::AbstractVector{E},
         step_length::E,
         ranges::R,
+        min_step::E,
     )::CorrectorReach{C, E} where {C, E <: Real, R}
     # `similar` gives mutable storage like `predicted`'s; `copy` keeps a range or static vector immutable.
     predicted_buffer, iterate_buffer = copyto!(similar(predicted), predicted), copyto!(similar(predicted), start)
     stalled_buffer = copy(iterate_buffer)
     # A plain Newton solve has no predictor move: NaN fails the noise test, so its stalls refuse.
     initial = CorrectorState{E}(
-        step_length, E(NaN32), E(NaN32), 0, false, NoiseRecord(zero(E), nothing), false, no_reach_failure(E),
+        step_length, E(NaN32), E(NaN32), 0, false, NoiseRecord(zero(E), nothing), false, false, no_reach_failure(E),
         (; pin = E(NaN32), arclength = E(NaN32)),
     )
     return CorrectorReach{C, E, typeof(predicted_buffer), R}(
@@ -250,6 +255,7 @@ function CorrectorReach(
         stalled_buffer,
         Ref(initial),  # lint: ref  see `state`
         ranges,
+        nonnegative_step(E, min_step),
     )
 end
 
@@ -294,7 +300,7 @@ function (check::CorrectorReach{C, E})(
         # fatou-ignore unused-argument: BifurcationKit passes keyword arguments this callback ignores
         keywords...,
     )::Union{Bool, BifurcationKit.NewtonConverged} where {C, E <: Real, I <: NamedTuple}
-    if check.state[].unresolved
+    if check.state[].unresolved || check.state[].below_min_step
         return false
     end
     if fromNewton
@@ -323,6 +329,11 @@ function (check::CorrectorReach{C, E})(
             if step_unresolved(iterate.z0.u, iterate.x)
                 @debug "corrector stopped" _group = :trace reason = :unresolved step_length = check.state[].step_length
                 restate!(check; unresolved = true, noise = unresolved_noise(check))
+                return false
+            end
+            if GambitStepLength(check.ranges)(iterate.z0.u, iterate.x) <= check.min_step
+                @debug "corrector stopped" _group = :trace reason = :min_step step_length = check.state[].step_length
+                restate!(check; below_min_step = true)
                 return false
             end
             restate!(check; reach_failure = no_reach_failure(E))

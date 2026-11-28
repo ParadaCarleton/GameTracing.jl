@@ -35,7 +35,7 @@ end
 
 """
     BifurcationKitSettings{E}(; max_step, aggressiveness, step_metric,
-                     corrector, max_steps, tangent, bordered_solver, step_control, orientation_check, palc_corrector,
+                     corrector, max_steps, min_step, tangent, bordered_solver, step_control, orientation_check, palc_corrector,
                      palc_options, continuation_options)
 
 BifurcationKit PALC controls for `trace_endpoint`, in `(w, λ)` with `w = logits / λ` the payoff gaps and `λ` the
@@ -43,9 +43,10 @@ precision. Step sizes are arclength in `step_metric`'s norm (`StepDistance`). Th
 `gambit_settings(E, GAMBIT_MAX_ACCEL; max_steps)`: Gambit's growth limit. The first step comes from the game (`opening_step`).
 
 - `max_step`: the largest arclength step, which also caps the first. A step whose corrector fails halves; the trace ends as
-  `TraceStuck` once its predictor moves the point no more than a few ulps of its size (`step_unresolved`).
-  BifurcationKit's `dsmin` is zero: its halving stops at a zero step. After the predictor stops moving, BifurcationKit
-  still halves to zero through the subnormals, about 150 halvings of one refused residual evaluation each.
+  `TraceStuck` once its predictor moves the point no more than a few ulps of its size (`step_unresolved`), or no
+  further than `min_step`. BifurcationKit's `dsmin` is zero: its halving stops at a zero step. After the trace stops,
+  BifurcationKit still halves to zero through the subnormals, of one refused residual evaluation each: about 150 halvings
+  in Float32 and 1000 in Float64.
 - `aggressiveness` (BifurcationKit's `a`): without a `step_control` growth limit, a step grows by
   `1 + a ((N - n) / N)²` after a corrector of `n` of its `N = corrector.newton_iterations` iterations. The default
   is `GAMBIT_MAX_ACCEL - 1`, the growth limit's largest growth.
@@ -54,8 +55,11 @@ precision. Step sizes are arclength in `step_metric`'s norm (`StepDistance`). Th
   `default_step_metric`, both engines' default. The first tangent is the exact tangent at the flat start (`opening_tangent`).
 - `max_steps`: continuation steps before the trace fails as `NoConvergence` (`MaxSteps`). It has no default: no
   measured budget fits every game, and a trace that never meets its target must still end. Inside the budget a trace
-  ends at its target or where it cannot go on: an unresolved step, an unmoved point, a stall at rounding noise or a
-  broken solve.
+  ends at its target or where it cannot go on: an unresolved step, a step under `min_step`, an unmoved point, a stall
+  at rounding noise or a broken solve.
+- `min_step`: Gambit's minimum step `c_hmin`, 1e-8 (path.cc), as in `PathFollowingSettings`. A predictor no longer than
+  it in Gambit's coordinates `(log p, λ)`, to first order (`GambitStepLength`), fails the trace as `TraceStuck`
+  (`BelowMinStep`). BifurcationKit's predictor is linear in `[w; λ]`, so its move from the last point gives that length.
 - `tangent`: BifurcationKit's tangent algorithm, passed to PALC as is. `Bordered()` (the default) solves the bordered
   Jacobian system. `Secant()` extrapolates the last two points and saves that solve. Do not use it where a small payoff
   perturbation unfolds a pitchfork: there it crosses onto another arm (the test "a pitchfork unfolded by a payoff
@@ -85,6 +89,7 @@ struct BifurcationKitSettings{
     step_metric::TraceGeometry{E}
     corrector::CorrectorSettings{E}
     max_steps::Int
+    min_step::E
     tangent::T
     bordered_solver::BorderedSolver
     step_control::Union{Nothing, StepControl{E}}
@@ -101,6 +106,7 @@ function BifurcationKitSettings{E}(;
         step_metric::TraceGeometry{E} = default_step_metric(E),
         corrector::CorrectorSettings{E} = CorrectorSettings{E}(),
         max_steps::Integer,
+        min_step::Real = 1 // 100_000_000,
         tangent::T = BifurcationKit.Bordered(),
         bordered_solver::BorderedSolver = MatrixSolve,
         step_control::Union{Nothing, StepControl{E}} = StepControl{E}(),
@@ -112,7 +118,8 @@ function BifurcationKitSettings{E}(;
         E <: Real, T <: BifurcationKit.AbstractTangentComputation, C, P <: NamedTuple, O <: NamedTuple,
     }
     return BifurcationKitSettings{E, T, C, P, O}(
-        E(max_step), E(aggressiveness), step_metric, corrector, PathFollowing.checked_limit(:max_steps, max_steps), tangent, bordered_solver,
+        E(max_step), E(aggressiveness), step_metric, corrector, PathFollowing.checked_limit(:max_steps, max_steps), nonnegative_step(E, min_step),
+        tangent, bordered_solver,
         step_control, checked_orientation(orientation_check, bordered_solver), palc_corrector, palc_options,
         continuation_options,
     )
@@ -550,12 +557,12 @@ end
 """
     guarded_trace(start, old_tangent, settings, finalise, accept_corrected, opening)
 
-`(; progress, step_length, accepted_step, exhausted, logit_accuracy, unresolved, exception)` of a PALC segment on `finalise.slot`'s
+`(; progress, step_length, accepted_step, exhausted, logit_accuracy, unresolved, below_min_step, exception)` of a PALC segment on `finalise.slot`'s
 game from `start = [w; λ]`, the point of `opening` (the `TraceProgress` before it), for the steps `settings.max_steps`
 leaves: the progress after it (`branch_progress`), the step length its last corrector tried, the step of the last
 accepted point (the slot's, carried from an earlier segment when this one accepted none), the corrector's confirmed stall
 at rounding noise (`exhausted_record`, or `nothing`), the largest last correction of an accepted point, whether its predictor fell below
-the float type's resolution (`step_unresolved`), and `nothing` for a segment that
+the float type's resolution (`step_unresolved`) or `settings.min_step` (`below_min_step`), and `nothing` for a segment that
 ran, else the third-party failure it ended on. The segment opens along `restart_tangent`, oriented by `old_tangent`
 (`opening_tangent` from the flat start).
 BifurcationKit throws a `String` when Newton misses its first point and an `ErrorException` at its second; a
@@ -578,6 +585,7 @@ function guarded_trace(
         similar(start),
         zero(E),
         checked_ranges(logit_ranges(finalise.slot[].game.pass!!), length(start) - 1),
+        settings.min_step,
     )
     return segment_outcome(
         segment_branch(
@@ -617,6 +625,7 @@ function segment_outcome(
         exhausted = isnothing(ran.exception) && noise_confirmed(corrector) ? exhausted_record(corrector) : nothing,
         logit_accuracy = corrector.state[].noise.accuracy,
         unresolved = isnothing(ran.exception) && corrector.state[].unresolved,
+        below_min_step = isnothing(ran.exception) && corrector.state[].below_min_step,
         ran.exception,
     )
 end
@@ -839,13 +848,14 @@ end
 """
 Why a BifurcationKit trace whose last accepted point `progress` holds stopped short after `outcome`, in order: a start
 that would not correct (`UncorrectedStart`), a broken linear solve (`Singular`, `MidTrace`), a step below resolution
-(`UnresolvedStep`), a point that did not move (`UnmovedPoint`), `max_steps` spent (`MaxSteps`), or else `keep_going` or
-a refusal (`StoppedShort`).
+(`UnresolvedStep`), a step under the minimum (`BelowMinStep`), a point that did not move (`UnmovedPoint`), `max_steps` spent
+(`MaxSteps`), or else `keep_going` or a refusal (`StoppedShort`).
 """
 function stop_cause(progress::TraceProgress{E}, outcome::NamedTuple, max_steps::Integer)::TraceCause.Type{E} where {E <: Real}
     uncorrected_start(outcome.exception) && return TraceCause.TraceStuck{E}(UncorrectedStart)
     isnothing(outcome.exception) || return TraceCause.Singular{E}(MidTrace)
     outcome.unresolved && return TraceCause.TraceStuck{E}(UnresolvedStep)
+    outcome.below_min_step && return TraceCause.TraceStuck{E}(BelowMinStep)
     progress.unmoved && return TraceCause.TraceStuck{E}(UnmovedPoint)
     PathFollowing.limit_reached(max_steps, progress.steps) && return TraceCause.NoConvergence{E}(MaxSteps)
     return TraceCause.TraceStuck{E}(StoppedShort)

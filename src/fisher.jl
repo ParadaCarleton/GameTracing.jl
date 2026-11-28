@@ -143,32 +143,62 @@ order: `√(Σ (d log pₛ)² + dλ²)` over every strategy of the players of `r
 strategy too. A logit moves `dz = λ dw + w dλ`, and `d log pₛ = dzₛ - Σₜ pₜ dzₜ` over its player's strategies. The moves
 come from the tangent, so the length keeps its relative accuracy at a step far under the point's rounding. Each move
 scales by `h` first and `hypot` sums the squares, so only a predictor far past any floor overflows. Tuple ranges make
-it isbits.
+it isbits. `gambit(from, to)` takes the predictor's move `to - from` from its two ends, as a linear predictor from
+`from` lands at `to`; the move then keeps its relative accuracy only while it stays far over the point's rounding.
 """
 struct GambitStepLength{R} <: Function
     ranges::R
 end
 
 function (gambit::GambitStepLength{R})(point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E)::E where {R, E <: Real}
-    predictor_length = abs(step_length * last(tangent))
-    for range in gambit.ranges
+    return gambit_length(gambit.ranges, point, (tangent, step_length))
+end
+
+function (gambit::GambitStepLength{R})(from::AbstractVector{E}, to::AbstractVector{E})::E where {R, E <: Real}
+    return gambit_length(gambit.ranges, from, to)
+end
+
+"""
+`GambitStepLength` over the players of `ranges` of a predictor from `point = [w; λ]`: a tuple `(tangent, step_length)`,
+or the vector `[w; λ]` it lands at (`logit_move`, `precision_move`).
+"""
+function gambit_length(ranges::Any, point::AbstractVector{E}, predictor::Any)::E where {E <: Real}
+    predictor_length = precision_move(point, predictor)
+    for range in ranges
         normalizer = log_normalizer(point, range)
         # The reference strategy's logit is zero at every point, so its move is zero too.
         mean_move = zero(E)
         for index in range
-            mean_move += exp(log_probability(point, index, normalizer)) * predictor_logit_move(point, tangent, step_length, index)
+            mean_move += exp(log_probability(point, index, normalizer)) * logit_move(point, predictor, index)
         end
         predictor_length = hypot(predictor_length, mean_move)
         for index in range
-            predictor_length = hypot(predictor_length, predictor_logit_move(point, tangent, step_length, index) - mean_move)
+            predictor_length = hypot(predictor_length, logit_move(point, predictor, index) - mean_move)
         end
     end
     return predictor_length
 end
 
-"""The move `dz = λ (h dw) + w (h dλ)` of logit `index` along the predictor `step_length * tangent` from `point = [w; λ]`."""
-function predictor_logit_move(point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E, index::Int)::E where {E <: Real}
+"""The move `dz = λ (h dw) + w (h dλ)` of logit `index` from `point = [w; λ]` along the predictor `h` times `tangent`."""
+function logit_move(point::AbstractVector{E}, predictor::Tuple{AbstractVector{E}, E}, index::Int)::E where {E <: Real}
+    (tangent, step_length) = predictor
     return last(point) * (step_length * tangent[index]) + point[index] * (step_length * last(tangent))
+end
+
+"""The move `dz = λ Δw + w Δλ` of logit `index` from `point = [w; λ]` to the end `landing` of a linear predictor."""
+function logit_move(point::AbstractVector{E}, landing::AbstractVector{E}, index::Int)::E where {E <: Real}
+    return last(point) * (landing[index] - point[index]) + point[index] * (last(landing) - last(point))
+end
+
+"""The precision's move `|h dλ|` along the predictor `h` times `tangent`."""
+function precision_move(::AbstractVector{E}, predictor::Tuple{AbstractVector{E}, E})::E where {E <: Real}
+    (tangent, step_length) = predictor
+    return abs(step_length * last(tangent))
+end
+
+"""The precision's move `|Δλ|` from `point` to the end `landing` of a linear predictor."""
+function precision_move(point::AbstractVector{E}, landing::AbstractVector{E})::E where {E <: Real}
+    return abs(last(landing) - last(point))
 end
 
 """

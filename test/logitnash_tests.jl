@@ -54,18 +54,6 @@ function default_settings()::Vector{Pair{String, EngineSettings}}
     return ["BifurcationKit" => BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET); path_settings()]
 end
 
-"""
-Whether a `TraceStuck` `failure` of `settings`' engine stalled where it says: BifurcationKit at a point that did not move
-or a step it could not resolve, PathFollowing at an unresolved step.
-"""
-function declared_stall(failure::TraceFailure, ::BifurcationKitSettings)::Bool
-    return failure.cause.reason in (GameTracing.UnmovedPoint, GameTracing.UnresolvedStep)
-end
-
-function declared_stall(failure::TraceFailure, ::PathFollowingSettings)::Bool
-    return failure.cause.reason == GameTracing.UnresolvedStep
-end
-
 """The last accepted logits of a failed trace of `settings`' engine, in `NormalFormPass`' logits."""
 pass_logits(failure::TraceFailure, ::BifurcationKitSettings)::Vector = collect(failure.stop.logits)
 pass_logits(failure::TraceFailure, ::PathFollowingSettings)::Vector = -collect(failure.stop.logits)
@@ -207,11 +195,11 @@ end
         # The cause depends on whether rounding breaks the symmetry: an exact branch point factors singular, while one
         # that rounding unfolds by about eps (battle_of_the_sexes, rcond ≥ 1e-5) is near-singular and exhausts. A step
         # the turn test refuses at the branch point halves until its predictor cannot move the point (`unresolved`), or an
-        # unmoved point stops the trace (run 41375663203). PathFollowing declares its stalls as reasons (`declared_stall`).
+        # unmoved point stops the trace (run 41375663203). Both engines declare such stalls (`stopped_at_step_floor`).
         if is_error(result)
             failure = unwrap_error(result)
             @test failed_as(failure, TraceCause.Singular, TraceCause.PrecisionExhausted) ||
-                (failed_as(failure, TraceCause.TraceStuck) && declared_stall(failure, settings))
+                stopped_at_step_floor(failure)
             # The failure comes at the reference's pitchfork. Measured, the furthest lay 8.7e-4 of its precision before it
             # (BifurcationKit's bordered tangent on battle of the sexes); a window of 1e-2 catches an early stall.
             pitchfork = only(branch_reference(reference_pass, length(LOGITNASH_GAMES[name]), 4).crossings)

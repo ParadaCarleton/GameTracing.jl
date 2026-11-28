@@ -4,12 +4,11 @@ using LogitNash: LogitNash
 const GAMUT_FIXTURES = joinpath(@__DIR__, "fixtures", "gamut")
 
 """
-Whether the Float32 failure `failure` is a rounding stop: an unresolved step or exhausted precision. These stops vary
-with the CPU, so each counts as broken. A double-precision failure, or a Float32 failure of any other cause, fails.
+Whether the Float32 failure `failure` is a rounding stop: a stop at a step floor (`stopped_at_step_floor`) or exhausted
+precision. These stops vary with the CPU, so each counts as broken. A double-precision failure, or a Float32 failure of any other cause, fails.
 """
 function gamut_rounding_stop(failure::TraceFailure{Float32})::Bool
-    stuck = failed_as(failure, TraceCause.TraceStuck) && failure.cause.reason == GameTracing.UnresolvedStep
-    return stuck || failed_as(failure, TraceCause.PrecisionExhausted)
+    return stopped_at_step_floor(failure) || failed_as(failure, TraceCause.PrecisionExhausted)
 end
 gamut_rounding_stop(::TraceFailure)::Bool = false
 

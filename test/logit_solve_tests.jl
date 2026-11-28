@@ -98,12 +98,13 @@ end
 const UNDERFLOWED_PROBABILITY = 1.0f-20
 
 """
-Whether the Float32 failure `failure` on `payoffs` is a declared one: `PrecisionExhausted` or an unresolved step, where
-some strategy's probability at the stop, in double precision, is below `UNDERFLOWED_PROBABILITY`. Gambit's norm counts
-such a strategy's log probability, and its Newton step is ill-conditioned in Float32. About 1% of random games end so.
+Whether the Float32 failure `failure` on `payoffs` is a declared one: `PrecisionExhausted` or a stop at a step floor
+(`stopped_at_step_floor`), where some strategy's probability at the stop, in double precision, is below
+`UNDERFLOWED_PROBABILITY`. Gambit's norm counts such a strategy's log probability, and its Newton step is
+ill-conditioned in Float32. About 1% of random games end so.
 """
 function declared_float32_failure(failure::TraceFailure{Float32}, payoffs::Tuple)::Bool
-    stuck = failed_as(failure, TraceCause.TraceStuck) && failure.cause.reason == GameTracing.UnresolvedStep
+    stuck = stopped_at_step_floor(failure)
     wide = NormalFormGains(map(table -> widen(Float32).(table), payoffs))
     least = minimum(minimum, mixed_strategies(wide, widen(Float32).(failure.stop.logits)))
     return (stuck || failed_as(failure, TraceCause.PrecisionExhausted)) && least < UNDERFLOWED_PROBABILITY

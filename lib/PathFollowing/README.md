@@ -130,7 +130,7 @@ points = unwrap.(landing_result.(landings))
 
 `init` fails `NotFiniteStart` or `SingularStart`. `step!!` fails `Unresolved` when the predictor falls below the
 float type's resolution or a retry rounds back to the refused step. Each refusal shrinks the step, so a step that
-never converges ends there. It fails `Unmoved` when the corrector rounds the point back: a predictor can move a
-coordinate near zero by many of its ulps while the others cannot move. `TooManyRefusals` fails a step past a set
+never converges ends there. It fails `Unmoved` when the corrected point moves no coordinate past `min_step_ulps`
+ulps: a predictor can move a coordinate near zero by many of its ulps while the others cannot move. `TooManyRefusals` fails a step past a set
 `max_refusals`, which defaults to `nothing`, no limit. `TooManySteps` fails a `land!!` past its step budget, which has
 no default. Each failure names the last `Refusal`.

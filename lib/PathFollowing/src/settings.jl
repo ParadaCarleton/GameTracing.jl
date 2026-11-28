@@ -287,11 +287,12 @@ function PseudoArclength(;
 end
 
 """
-`limit` as an `Int`, or `nothing` for no limit; a negative limit throws an `ArgumentError` that names the keyword `name`.
+`limit` as an `Int`, or `nothing` for no limit where the keyword `name` allows one; a negative limit throws an
+`ArgumentError` that names `name`.
 """
 checked_limit(::Symbol, ::Nothing)::Nothing = nothing
 function checked_limit(name::Symbol, limit::Integer)::Int
-    limit >= 0 || throw(ArgumentError(lazy"$name must be non-negative or nothing; got $limit"))
+    limit >= 0 || throw(ArgumentError(lazy"$name must be non-negative; got $limit"))
     return Int(limit)
 end
 

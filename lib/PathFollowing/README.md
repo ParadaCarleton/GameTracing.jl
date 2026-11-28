@@ -47,8 +47,8 @@ end
 value is cut there, and Newton's method corrects at that value. A corrected point past it refuses the step as
 `PastBound`, and a shorter step tries again. So the trace stops at the value's first crossing that a predictor or a
 corrected point shows. A curve that passes the value and comes back within one step goes unseen; keep the turn target
-small to keep steps short where the curve bends. `land!!(tracer, bound)` steps until the point lies on the
-bound and returns it; `land!!(tracer, bound, max_steps)` also stops after `max_steps` steps.
+small to keep steps short where the curve bends. `land!!(tracer, bound, max_steps)` steps until the point lies on
+the bound and returns it, or fails `TooManySteps` after `max_steps` steps.
 
 ## Storage and devices
 
@@ -56,7 +56,7 @@ The tracer's arrays take the start's type. A `Vector` start traces on the CPU, a
 on its GPU. A static start (`SVector`) gives static arrays throughout, with `linear_solver = StaticLU()`. A static
 trace allocates nothing, and one GPU thread can run it.
 
-`land_batch(problems, algorithm, first_steps, bound[, max_steps]; workgroupsize)` traces many static problems at once,
+`land_batch(problems, algorithm, first_steps, bound, max_steps; workgroupsize)` traces many static problems at once,
 one KernelAbstractions work item each, on the device that holds `problems`. It returns a `Landing` per problem;
 `landing_result` gives its landed point or its `StepFailure`.
 
@@ -99,7 +99,7 @@ static_algorithm = PseudoArclength(;
 radii = range(1.0f0, 3.0f0; length = 1000)
 problems = [CurveProblem(Circle(radius), SVector(radius, 0.0f0), SVector(0.0f0, 1.0f0)) for radius in radii]
 # `CuArray(problems)` and `CuArray(first_steps)` trace on an NVIDIA GPU.
-landings = land_batch(problems, static_algorithm, fill(0.1f0, 1000), Bound(2, 0.5f0); workgroupsize = 16)
+landings = land_batch(problems, static_algorithm, fill(0.1f0, 1000), Bound(2, 0.5f0), 1000; workgroupsize = 16)
 points = unwrap.(landing_result.(landings))
 ```
 

@@ -269,10 +269,10 @@ end
     @test_throws ArgumentError NormalFormGains((zeros(2, 3), zeros(2, 3), zeros(2, 3)))
 end
 
-@testset "NormalFormGains built in a function from a vector of 2- and 3-player games keeps each game's players" begin
+@testset "NormalFormGains built in a function from a vector of 2- and 3-player games keeps each game's players ($element)" for element in (Float32, widen(Float32))
     # The vector's eltype ends in a Vararg, whose empty case `typeintersect` misses (julia#63496).
     rng = fresh_rng()
-    games = [ntuple(_ -> randn(rng, Float32, counts), length(counts)) for counts in ((3, 3), (2, 2, 2))]
+    games = [ntuple(_ -> randn(rng, element, counts), length(counts)) for counts in ((3, 3), (2, 2, 2))]
     function built(played::Vector)::Vector{NormalFormGains}
         gains = NormalFormGains[]
         for payoffs in played

@@ -523,9 +523,9 @@ end
     @test moved.cause == TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
     @test 0 < moved.stop.precision < precision
     ended = unwrap_error(logit_solve(gains; settings = unbounded))
-    # Float32 sticks at its resolution; Float64's steps resolve 2^29 times finer, and it spends the step budget first.
-    stuck, spent = TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
-    @test ended.cause == (element == Float32 ? stuck : spent)
+    # Float32 sticks at its resolution. Float64's steps resolve 2^29 times finer, so Gambit's minimum step stops them first.
+    @test ended.cause == TraceCause.TraceStuck{element}(element == Float32 ? GameTracing.UnresolvedStep : GameTracing.BelowMinStep)
+    @test ended.stop.steps < STEP_BUDGET ÷ 100
 end
 
 @testset "the solvers return the trace's failure when it runs out of steps" begin

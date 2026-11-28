@@ -188,7 +188,7 @@ end
 function every_step_failure(::Type{E})::Vector{PathFollowing.StepFailure.Type{E}} where {E <: Real}
     return [
         PathFollowing.StepFailure.Unresolved{E}(PathFollowing.TooFast, 2),
-        PathFollowing.StepFailure.Unmoved{E}(1),
+        PathFollowing.StepFailure.Unmoved{E}(PathFollowing.TooFast, 1),
         PathFollowing.StepFailure.TooManyRefusals(PathFollowing.PastBound, E(1 // 8), 3),
         PathFollowing.StepFailure.NotFiniteStart{E}(),
         PathFollowing.StepFailure.SingularStart{E}(),

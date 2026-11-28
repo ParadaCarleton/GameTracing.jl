@@ -14,7 +14,7 @@ A trace's end short of its caller's goal, a Moshi sum in the step's element type
 
 - `Unresolved(last_refusal, refusals)`: a predictor below the float type's resolution. The returned tracer holds the
   step it judged: the controller's step, or the retry that did not shrink below the predictor it refuses.
-- `Unmoved(refusals)`: a corrected point that passed every test of its step but moves no coordinate past
+- `Unmoved(last_refusal, refusals)`: a corrected point that passed every test of its step but moves no coordinate past
   `min_step_ulps` ulps of the point. A landing always moves.
 - `TooManyRefusals(last_refusal, step_length, refusals)`: more refusals in one step than a set `max_refusals`. `step_length`
   is the last refused predictor, cut at a `Bound`.
@@ -31,6 +31,7 @@ A variant with no field of type `E` takes it explicitly: `StepFailure.TooManySte
         refusals::Int
     end
     struct Unmoved
+        last_refusal::Refusal
         refusals::Int
     end
     struct TooManyRefusals
@@ -233,7 +234,7 @@ function step!!(
         tracer, attempt = attempt_step!!(memory, tracer, bound, lands, taken)
         if attempt.refusal == NoRefusal
             # A predictor can move a coordinate near zero while the corrector puts it back; a landing moves onto the bound.
-            !lands && unresolved(point, viewed(tracer.work.iterate), algorithm.min_step_ulps) && return tracer, Err(StepFailure.Unmoved{E}(refusals))
+            !lands && unresolved(point, viewed(tracer.work.iterate), algorithm.min_step_ulps) && return tracer, Err(StepFailure.Unmoved{E}(last_refusal, refusals))
             tracer = accept_point!!(memory, tracer, attempt, taken)
             return tracer, Ok(AcceptedStep(taken, attempt.iterations, refusals, attempt.contraction, attempt.first_correction, attempt.turn))
         end

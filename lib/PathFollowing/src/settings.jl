@@ -220,11 +220,16 @@ struct StaticLU end
 
 `PseudoArclength`'s floor under each predictor in the caller's coordinates. `measure(point, tangent)` is the norm
 there of the tangent at `point`, so a predictor of `step_length` has length `step_length * measure(point, tangent)` to
-first order. A predictor no longer than `length` ends the trace as `ShortStep`. A NaN measure passes.
+first order. A predictor no longer than `length` ends the trace as `ShortStep`. A NaN measure passes. A negative or
+NaN `length` would set no floor, so it throws an `ArgumentError`.
 """
 struct MinimumStep{M, E <: Real}
     measure::M
     length::E
+    function MinimumStep(measure::M, length::E)::MinimumStep{M, E} where {M, E <: Real}
+        length >= 0 || throw(ArgumentError(lazy"a MinimumStep's length must be non-negative; got $length"))
+        return new{M, E}(measure, length)
+    end
 end
 
 """Whether `floor` (`MinimumStep`) ends the trace at a predictor of `step_length` along `tangent` from `point`."""

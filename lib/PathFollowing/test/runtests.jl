@@ -644,6 +644,10 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # A NaN measure ends no trace.
         _, step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _) -> E(NaN), one(E))); first_step = E(1) / 4)))
         @test step.step_length == E(1) / 4
+        # A negative or NaN floor would stop no step.
+        for invalid in (-one(E), E(NaN))
+            @test_throws ArgumentError MinimumStep(doubled, invalid)
+        end
     end
 
     @testset "a bounded step over a fold's top stops at the first crossing" begin

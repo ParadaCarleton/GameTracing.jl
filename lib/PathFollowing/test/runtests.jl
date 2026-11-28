@@ -620,7 +620,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # The predictor moves y by a quarter but cannot move x = 2^60; y's tiny weight lets the corrector put y back.
         problem = CurveProblem(ShiftedLine(E(2)^60, one(E)), E[2^60, 1], E[1, 1])
         tracer, outcome = step!!(unwrap(init(problem, algorithm(E; metric = FixedWeights(E[1, 1.0e-30])); first_step = E(1) / 4)))
-        @test unwrap_error(outcome) == StepFailure.Unmoved{E}(0)
+        @test unwrap_error(outcome) == StepFailure.Unmoved{E}(NoRefusal, 0)
         @test tracer.point == problem.start && tracer.steps == 0
     end
 

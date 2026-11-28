@@ -14,5 +14,16 @@ function cause_detail(cause::TraceCause.Type)::Enum
     return cause.stage
 end
 
+"""
+The `StuckReason`s of a trace that met a floor on its steps: a predictor (`UnresolvedStep`) or an accepted point
+(`UnmovedPoint`) that moved no coordinate past `min_step_ulps`.
+"""
+const STEP_FLOOR_STOPS = (GameTracing.UnresolvedStep, GameTracing.UnmovedPoint)
+
+"""Whether `failure` stuck at a floor on its steps (`STEP_FLOOR_STOPS`)."""
+function stopped_at_step_floor(failure::TraceFailure)::Bool
+    return failed_as(failure, TraceCause.TraceStuck) && failure.cause.reason in STEP_FLOOR_STOPS
+end
+
 """`cause` as its variant and `cause_detail`, such as `TraceStuck(UnmovedPoint)`. It holds no stall, so it fits a CSV field."""
 cause_label(cause::TraceCause.Type)::String = "$(variant_name(cause))($(cause_detail(cause)))"

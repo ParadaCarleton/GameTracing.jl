@@ -293,14 +293,22 @@ end
     unresolved = unwrap_error(logit_solve(gains; maxregret = 1.0f-6, settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step_ulps = round(Int, 2^10 / eps(element)))))
     @test (unresolved.cause, unresolved.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), 1)
     # A trace sent back from its start would fall below precision zero, so every step it tries is refused and halves,
-    # until the step is below resolution. Without the orientation check, a step of a few ulps rounds above zero and
+    # until Gambit's minimum step stops it. Without the orientation check, a step of a few ulps rounds above zero and
     # the trace creeps there.
     reversed = started_tracer(gains, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
     reversed.tangent .*= -1
     recorder = GameTracing.BranchRecorder(gains, zero(element), 1)
     below = unwrap_error(GameTracing.recorded_points(reversed, recorder, element(100), 10, (;)))
-    @test (below.cause, below.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), 0)
+    @test (below.cause, below.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.BelowMinStep), 0)
+    @test isa_variant(below.engine.failure, GameTracing.PathFollowing.StepFailure.ShortStep)
     @test below.engine.failure.last_refusal == GameTracing.PathFollowing.AcceptRefused
+    # With no minimum step, the halving goes on until the step is below resolution.
+    unfloored = started_tracer(gains, PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = 0))
+    unfloored.tangent .*= -1
+    resolution = unwrap_error(GameTracing.recorded_points(unfloored, GameTracing.BranchRecorder(gains, zero(element), 1), element(100), 10, (;)))
+    @test resolution.cause == TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep)
+    # The floor stops the halving at fewer refusals.
+    @test below.engine.failure.refusals < resolution.engine.failure.refusals
     @test below.stop.precision == 0 && isempty(recorder.precisions)
     poisoned = NormalFormGains((element[NaN32 0; 0 0], element[0 0; 0 0]))
     @test unwrap_error(logit_solve(poisoned; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))).cause == TraceCause.NotFinite{element}(GameTracing.AtStart)
@@ -408,7 +416,7 @@ end
 end
 
 @testset "PathFollowing's minimum step is Gambit's c_hmin on the tangent's first-order length in (log p, λ) ($element)" for element in (Float32, widen(Float32))
-    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).min_step == element(1.0e-8)
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).min_step == element(1 // 100_000_000)
     # A negative min_step that rounds to -0 in Float32 throws too.
     for invalid in (-1, NaN, -1.0e-100)
         @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = invalid)
@@ -523,9 +531,10 @@ end
     @test moved.cause == TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
     @test 0 < moved.stop.precision < precision
     ended = unwrap_error(logit_solve(gains; settings = unbounded))
-    # Float32 sticks at its resolution. Float64's steps resolve 2^29 times finer, so Gambit's minimum step stops them first.
-    @test ended.cause == TraceCause.TraceStuck{element}(element == Float32 ? GameTracing.UnresolvedStep : GameTracing.BelowMinStep)
-    @test ended.stop.steps < STEP_BUDGET ÷ 100
+    # Float32 sticks at its resolution. Float64's steps resolve 2^29 times finer and stay past Gambit's minimum step, so it
+    # spends the step budget first.
+    stuck, spent = TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
+    @test ended.cause == (element == Float32 ? stuck : spent)
 end
 
 @testset "the solvers return the trace's failure when it runs out of steps" begin

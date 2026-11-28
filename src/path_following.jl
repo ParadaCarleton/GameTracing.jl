@@ -74,8 +74,8 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 - `step_metric`: a `TraceGeometry`, the norm of steps and turns in `[w; λ]` (`trace_metric`) at target precision
   one, frozen at each accepted point. The default, `default_step_metric`, is `gambit_settings`' too.
 - `max_step`: the largest step in that norm; `Inf` sets none. The first step comes from the game (`opening_step`).
-- `max_steps`: accepted steps before the trace fails as `NoConvergence` (`MaxSteps`), or `nothing` (the default) for
-  no limit. Each accepted step moves the point past its rounding (`min_step_ulps`), and a step that cannot fails.
+- `max_steps`: accepted steps before the trace fails as `NoConvergence` (`MaxSteps`). It has no default: no measured
+  budget fits every game, and a trace that never meets its target must still end.
 - `distance`: a `CorrectorDistance`, how the corrector measures a move: Gambit's norm in log probabilities. It carries
   the corrector's settle tolerance and step control's target correction.
 - `newton_iterations`, `contraction_limit`: PathFollowing's `Newton`, its corrections under `distance`. It settles
@@ -111,7 +111,7 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 """
 struct PathFollowingSettings{E <: Real, L} <: EngineSettings{E}
     max_step::E
-    max_steps::Union{Nothing, Int}
+    max_steps::Int
     distance::CorrectorDistance{E}
     newton_iterations::Int
     contraction_limit::E
@@ -132,7 +132,7 @@ end
 # Without the orientation check, five of ten logitnash_speed.jl games ran back.
 function PathFollowingSettings{E}(;
         max_step::Real = Inf32,
-        max_steps::Union{Nothing, Integer} = nothing,
+        max_steps::Integer,
         distance::CorrectorDistance{E} = CorrectorDistance{E}(),
         newton_iterations::Integer = 8,
         contraction_limit::Real = 0.5f0,
@@ -375,7 +375,7 @@ taken a set `max_steps` (as PathFollowing's `TooManySteps`), else the `path_caus
 function path_step!!(
         tracer::T,
         precision::E,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
         context::C,
     )::Tuple{T, Result{PathFollowing.AcceptedStep{E}, TraceFailure{E, C}}} where {E <: Real, C <: NamedTuple, T <: PathFollowing.Tracer{E}}
     if PathFollowing.limit_reached(max_steps, tracer.steps)
@@ -415,7 +415,7 @@ function recorded_points(
         tracer::PathFollowing.Tracer{E},
         recorder::BranchRecorder,
         target::E,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
         context::C,
     )::Result{Nothing, TraceFailure{E, C}} where {E <: Real, C <: NamedTuple}
     going = true
@@ -449,7 +449,7 @@ end
 function landed_lambdas(
         tracer::PathFollowing.Tracer{E},
         precisions::AbstractVector{E},
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
     )::Result{Vector{Vector{E}}, TraceFailure{E, LambdaContext{E}}} where {E <: Real}
     points = Vector{Vector{E}}(undef, length(precisions))
     for index in sortperm(precisions)
@@ -471,7 +471,7 @@ tracer.
 function stepped_landing!!(
         tracer::T,
         precision::E,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
         keep_going::Any,
         context::C,
     )::Tuple{T, Result{Vector{E}, TraceFailure{E, C}}} where {E <: Real, C <: NamedTuple, T <: PathFollowing.Tracer{E}}
@@ -621,12 +621,12 @@ end
 
 """
 Each of `games`' `ProfileResult` on the host, from `land_batch` of its `inputs` (`batch_inputs`) on `backend` in groups
-of `workgroupsize`, at most `max_steps` steps each (`nothing`: no limit).
+of `workgroupsize`, at most `max_steps` steps each.
 """
 function batch_profiles(
         games::AbstractVector{<:NormalFormGains},
         inputs::NamedTuple,
-        max_steps::Union{Nothing, Integer};
+        max_steps::Integer;
         backend::KernelAbstractions.Backend,
         workgroupsize::Integer,
     )::AbstractVector{<:ProfileResult}

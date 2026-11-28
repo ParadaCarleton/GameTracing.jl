@@ -18,7 +18,7 @@ end
 
 """The `BifurcationKitSettings` of `arm` at state weight `state_weight`, with `keywords` passed on."""
 function arm_settings(arm::NamedTuple, state_weight::E; keywords...)::BifurcationKitSettings{E} where {E <: Real}
-    return BifurcationKitSettings{E}(; step_metric = arm_geometry(arm, state_weight), keywords...)
+    return BifurcationKitSettings{E}(; max_steps = STEP_BUDGET, step_metric = arm_geometry(arm, state_weight), keywords...)
 end
 
 """Every arm at each state weight of `weights`, as `label => settings` pairs."""
@@ -29,8 +29,8 @@ end
 """PathFollowing's shipped settings and every arm at each state weight of `weights`, as `label => settings` pairs."""
 function path_variants(weights::Tuple)::Vector{Pair{String, PathFollowingSettings{Float32}}}
     arms = [
-        string("path ", name, " state_weight ", weight) => PathFollowingSettings{Float32}(; step_metric = arm_geometry(arm, weight))
+        string("path ", name, " state_weight ", weight) => PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET, step_metric = arm_geometry(arm, weight))
             for (name, arm) in pairs(ARMS) for weight in weights
     ]
-    return ["path shipped" => PathFollowingSettings{Float32}(); arms]
+    return ["path shipped" => PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET); arms]
 end

@@ -69,7 +69,7 @@ function default_step_metric(::Type{E})::TraceGeometry{E} where {E <: Real}
 end
 
 """
-Gambit's largest step growth, `max_accel`: the default growth of both engines (`logit_solve`'s `max_accel`,
+Gambit's largest step growth, `max_accel`: the default growth of both engines (`gambit_settings`' `max_accel`,
 BifurcationKit's `StepControl`, `PathFollowingSettings`), defined once so they cannot drift.
 """
 const GAMBIT_MAX_ACCEL = 1.1f0

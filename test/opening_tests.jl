@@ -39,7 +39,7 @@ end
 const FAR_TARGET = 1.0f6
 """`BifurcationKitSettings` in `E` that step in the Fisher distance with the log precision term."""
 function log_precision_settings(::Type{E})::BifurcationKitSettings{E} where {E <: Real}
-    return BifurcationKitSettings{E}(; step_metric = TraceGeometry{E}(; distance = FisherDistance, precision_term = LogPrecisionTerm))
+    return BifurcationKitSettings{E}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{E}(; distance = FisherDistance, precision_term = LogPrecisionTerm))
 end
 
 const LOG_PRECISION_SETTINGS = log_precision_settings(Float32)
@@ -369,12 +369,12 @@ end
 
 @testset "a pure equilibrium traced to λ 1e6 reaches it, its logits settled to their rounding ($element)" for element in (Float32, widen(Float32))
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
-    settings = BifurcationKitSettings{element}(; step_metric = TraceGeometry{element}(; distance = FisherDistance, precision_term = LogPrecisionTerm))
+    settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(; distance = FisherDistance, precision_term = LogPrecisionTerm))
     traced = unwrap(trace_endpoint(LogitGame(gains, element(FAR_TARGET)), GameTracing.logit_count(gains), settings))
     # Defecting gains 1 against a defector, so each logit is λ.
     @test traced.logits ≈ fill(element(FAR_TARGET), 2)
     @test traced.logit_accuracy <= settle_bound(settings.corrector, traced.logits)
-    landed = only(unwrap(logit_solve_lambda(gains, element(FAR_TARGET); settings = PathFollowingSettings{element}())))
+    landed = only(unwrap(logit_solve_lambda(gains, element(FAR_TARGET); settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))))
     @test landed.logits ≈ fill(element(FAR_TARGET), 2)
 end
 
@@ -442,7 +442,7 @@ end
 @testset "at precision zero the gap Jacobian is the identity and the opening tangent is the factored tangent ($width)" for width in (2, 3, 5)
     rng = Xoshiro(0x0123456789abcdef + width)
     game = LogitGame(LinearGainPass(randn(rng, Float32, width, width), randn(rng, Float32, width)), TARGET_PRECISION)
-    settings = BifurcationKitSettings{Float32}()
+    settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     start = GameTracing.trace_start(game, zeros(Float32, width), pass_workspace(game.pass!!, zeros(Float32, width)))
     system = GameTracing.branch_system!(GameTracing.BranchWorkspace(game, start), game, start, last(start))
     @test system.jacobian[1:width, 1:width] == I(width)
@@ -454,11 +454,11 @@ end
 # With noise 0.1 below precision 1e-3 the secant to a solve at a 150th of the first step (the old opening) turned 1.16 rad from the branch, and
 # BifurcationKit's turn test refused every step (TraceStuck, no accepted point), as on irv-extremism study draw 116.
 @testset "noise in the secant's solve does not stop the trace" begin
-    clean = unwrap(trace_endpoint(LogitGame(GAME, TARGET_PRECISION), WIDTH, BifurcationKitSettings{Float32}()))
+    clean = unwrap(trace_endpoint(LogitGame(GAME, TARGET_PRECISION), WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
     noisy = trace_endpoint(
         LogitGame(WindowNoisePass(GAME, 0.1f0, 1.0f-3), TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}(),
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET),
     )
     @test !is_error(noisy)
     @test isapprox(unwrap(noisy).logits, clean.logits; atol = 1.0f-3)

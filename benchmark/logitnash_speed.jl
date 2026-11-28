@@ -3,7 +3,7 @@
 # Usage: julia --project=benchmark benchmark/logitnash_speed.jl rows.csv [seeds per size] [seconds per timing]
 # Prints a row per run as it finishes and rewrites rows.csv after each game, then prints a summary per size.
 # Run it under `timeout`: a killed run keeps every finished game in rows.csv.
-using GameTracing: NormalFormGains, PathFollowingSettings, logit_solve, logit_solve_branch
+using GameTracing: GAMBIT_MAX_ACCEL, NormalFormGains, PathFollowingSettings, gambit_settings, logit_solve, logit_solve_branch
 using ErrorTypes: is_error, unwrap, unwrap_error
 using LogitNash: LogitNash
 using Moshi.Data: variant_name
@@ -14,6 +14,8 @@ using LinearAlgebra: dot
 using Printf: @printf
 using Random: Xoshiro
 using Statistics: median
+
+include(joinpath(@__DIR__, "..", "test", "games.jl"))
 
 # LogitNash's element type, and the rows' float type.
 const WIDE = widen(Float32)
@@ -40,13 +42,13 @@ function solver_name(::Tracing{E, engine})::String where {E, engine}
     return string(engine, " ", E)
 end
 
-"""The `settings` keyword of `solver`: none for BifurcationKit, which takes `logit_solve`'s default, else `PathFollowingSettings`."""
+"""The `settings` keyword of `solver`: `gambit_settings` for BifurcationKit, else `PathFollowingSettings`."""
 function settings_keywords(::Tracing{E, :BifurcationKit})::NamedTuple where {E}
-    return (;)
+    return (; settings = gambit_settings(E, GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET))
 end
 
 function settings_keywords(::Tracing{E, :PathFollowing})::NamedTuple where {E}
-    return (; settings = PathFollowingSettings{E}())
+    return (; settings = PathFollowingSettings{E}(; max_steps = STEP_BUDGET))
 end
 
 solver_name(::Nash)::String = "LogitNash"

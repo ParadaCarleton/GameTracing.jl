@@ -31,20 +31,22 @@ const LambdaContext{E} = @NamedTuple{lam::E}
 const RegretContext{E} = @NamedTuple{maxregret::E}
 
 """
-    gambit_settings(E, max_accel)
+    gambit_settings(E, max_accel; max_steps)
 
 `BifurcationKitSettings` in `E` for pygambit's `max_accel`, which caps each step's growth (`StepControl`'s
 `max_step_growth`, and `aggressiveness = max_accel - 1`). BifurcationKit's growth limit must exceed 1, so at
 `max_accel = 1` step control only refuses steps. Zero aggressiveness then holds an accepted step's length, where Gambit
 also shrinks it after a poor corrector. The first step comes from the game (`opening_step`), as in `PathFollowingSettings`.
-The trace steps in `default_step_metric`, which `PathFollowingSettings` shares.
+The trace steps in `default_step_metric`, which `PathFollowingSettings` shares. Gambit sets no step budget;
+`max_steps` is the settings' own, with no default.
 """
-function gambit_settings(::Type{E}, max_accel::Real)::BifurcationKitSettings{E} where {E <: Real}
+function gambit_settings(::Type{E}, max_accel::Real; max_steps::Integer)::BifurcationKitSettings{E} where {E <: Real}
     if !(max_accel >= 1)
         throw(ArgumentError("max_accel must be at least 1; got $max_accel"))
     end
     growth = E(max_accel)
     return BifurcationKitSettings{E}(;
+        max_steps,
         aggressiveness = growth - one(E),
         step_metric = default_step_metric(E),
         step_control = StepControl{E}(; max_step_growth = growth > 1 ? growth : nothing),
@@ -178,12 +180,12 @@ function lambda_logits(gains::NormalFormGains, lam::E, settings::BifurcationKitS
 end
 
 """
-    logit_solve_lambda(gains, lam; max_accel, settings)
+    logit_solve_lambda(gains, lam; settings)
 
 pygambit's `logit_solve_lambda`: the `LogitQREProfile` on the principal branch of the normal-form game `gains`
 (`NormalFormGains`) at each precision in `lam`, a number or a vector, in `lam`'s order, or the first trace's failure.
-`max_accel` caps the trace's step growth (`gambit_settings`); `settings`, an `EngineSettings`, replaces it. pygambit's
-`first_step` has no counterpart: every trace's first step comes from the game (`opening_step`).
+`settings`, an `EngineSettings`, has no default, as its `max_steps` has none: `gambit_settings` gives pygambit's
+`max_accel`. pygambit's `first_step` has no counterpart: every trace's first step comes from the game (`opening_step`).
 `PathFollowingSettings` trace once, their steps stopping at each precision in turn. Every precision must be
 non-negative and finite in the trace's element type (`ArgumentError` otherwise). Profiles take `float` of the payoffs'
 element type (Float64 for integer payoffs), and `settings` must share it (`ArgumentError` otherwise). A failure's
@@ -192,8 +194,7 @@ context is the precision its trace was heading to (`LambdaContext`).
 function logit_solve_lambda(
         gains::NormalFormGains{N},
         lam::AbstractVector{<:Real};
-        max_accel::Real = GAMBIT_MAX_ACCEL,
-        settings::EngineSettings{E} = gambit_settings(float(eltype(gains)), max_accel),
+        settings::EngineSettings{E},
     )::BranchResult{E, N, LambdaContext{E}} where {N, E <: Real}
     require_payoff_type(gains, settings)
     precisions = E.(lam)
@@ -241,8 +242,7 @@ The accepted points of `logit_solve_branch`'s trace of `gains`, as precisions an
 """
 function settled_points(
         gains::NormalFormGains;
-        max_accel::Real = GAMBIT_MAX_ACCEL,
-        settings::EngineSettings{E} = gambit_settings(float(eltype(gains)), max_accel),
+        settings::EngineSettings{E},
         maxregret::Real = default_maxregret(element_type(settings)),
         stall_window::Integer = DEFAULT_STALL_WINDOW,
     )::Result{BranchPoints{E}, TraceFailure{E, RegretContext{E}}} where {E <: Real}
@@ -349,7 +349,7 @@ function default_maxregret(::Type{E})::E where {E <: AbstractFloat}
 end
 
 """
-    logit_solve_branch(gains; maxregret, max_accel, stall_window, settings)
+    logit_solve_branch(gains; settings, maxregret, stall_window)
 
 pygambit's `logit_solve_branch`: every accepted point of the principal branch of the normal-form game `gains`, from
 the first step to the first point where no player's regret passes `maxregret` times the payoff range. As in Gambit, no
@@ -357,7 +357,7 @@ set λ cap ends the trace. Its target is `precision_ceiling`, which only makes t
 use `logit_solve_lambda`. The trace fails `PrecisionExhausted` (`AtEndpoint`) where the regret stalls at its rounding
 floor for `stall_window` points (`regret_stalled`, `DEFAULT_STALL_WINDOW`), or at its target unsettled. There, a
 failed endpoint correction gives its own cause instead (`regret_stall`). Any other failure of the trace is returned as is. A failure's context holds `maxregret` in the trace's element type `E`
-(`RegretContext`). `maxregret` defaults to `default_maxregret(E)`. `max_accel` and `settings` are `logit_solve_lambda`'s.
+(`RegretContext`). `maxregret` defaults to `default_maxregret(E)`. `settings` is `logit_solve_lambda`'s.
 """
 function logit_solve_branch(gains::NormalFormGains{N}; keywords...)::BranchResult{<:Real, N, <:RegretContext} where {N}
     return branch_profiles(gains, settled_points(gains; keywords...))
@@ -372,7 +372,7 @@ function branch_profiles(gains::NormalFormGains{N}, points::Result{BranchPoints{
 end
 
 """
-    logit_solve(gains; maxregret, max_accel, stall_window, settings)
+    logit_solve(gains; settings, maxregret, stall_window)
 
 pygambit's `logit_solve`: the last point of `logit_solve_branch`, an approximate Nash equilibrium of the normal-form
 game `gains` at which no player's regret passes `maxregret` times the payoff range. Only that point's profile is built.

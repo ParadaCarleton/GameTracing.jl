@@ -41,17 +41,17 @@ end
 
 """BifurcationKit's settings at each tangent, by name: the variants every trace test runs."""
 function tangent_settings()::Vector{Pair{String, EngineSettings{Float32}}}
-    return ["BifurcationKit Bordered" => BifurcationKitSettings{Float32}(; tangent = BifurcationKit.Bordered()), "BifurcationKit Secant" => BifurcationKitSettings{Float32}(; tangent = BifurcationKit.Secant())]
+    return ["BifurcationKit Bordered" => BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET, tangent = BifurcationKit.Bordered()), "BifurcationKit Secant" => BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET, tangent = BifurcationKit.Secant())]
 end
 
 """PathFollowing's default settings in Float32 and Float64, by name: the engine every trace test runs beside BifurcationKit."""
 function path_settings()::Vector{Pair{String, EngineSettings}}
-    return ["PathFollowing Float32" => PathFollowingSettings{Float32}(), "PathFollowing Float64" => PathFollowingSettings{widen(Float32)}()]
+    return ["PathFollowing Float32" => PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET), "PathFollowing Float64" => PathFollowingSettings{widen(Float32)}()]
 end
 
 """BifurcationKit's default settings in Float32 and PathFollowing's (`path_settings`), by name."""
 function default_settings()::Vector{Pair{String, EngineSettings}}
-    return ["BifurcationKit" => BifurcationKitSettings{Float32}(); path_settings()]
+    return ["BifurcationKit" => BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET); path_settings()]
 end
 
 """
@@ -306,7 +306,7 @@ const FLOAT32_STALLED_PITCHFORKS = let rng = Xoshiro(20261122)
 end
 
 @testset "unfolded pitchforks where BifurcationKit's Float32 trace stalled: Float64 cross-checks them, the fallback only at 1e-4" begin
-    float32 = BifurcationKitSettings{Float32}()
+    float32 = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     for payoffs in FLOAT32_STALLED_PITCHFORKS
         cross_checked!(payoffs, 4, BifurcationKitSettings{widen(Float32)}())
         # On a CPU whose Float32 trace reaches the target, neither scale falls back.
@@ -334,7 +334,7 @@ function recorded_stall(recorded::NamedTuple)::TraceFailure
 end
 
 @testset "the fallback takes a recorded stall at rounding noise, at 1e-4 only; a moved iterate or a large correction fails" begin
-    payoffs, float32 = first(FLOAT32_STALLED_PITCHFORKS), BifurcationKitSettings{Float32}()
+    payoffs, float32 = first(FLOAT32_STALLED_PITCHFORKS), BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     target = logitnash_equilibrium(payoffs, 4).precision
     stall = recorded_stall(RECORDED_FLOAT32_STALL)
     @test known_float32_stall(stall, payoffs, inv(float(10^4)), float32, target)
@@ -358,7 +358,7 @@ at the step-control targets `targets`, with the split check at trigger 1. The de
 branch without any check.
 """
 function growth_two(element::Type, targets::NamedTuple)::NamedTuple
-    tolerance = PathFollowingSettings{element}().split_check.tolerance
+    tolerance = PathFollowingSettings{element}(; max_steps = STEP_BUDGET).split_check.tolerance
     return (;
         targets..., max_step_growth = 2, step_metric = TraceGeometry{element}(; distance = SummedDistance, state_weight = 1),
         split_check = GameTracing.PathFollowing.HalfStepCheck{element}(; trigger = 1, tolerance),
@@ -386,7 +386,7 @@ const JUMPED_PITCHFORKS = collect(
         arms = [((; overrides...), true) for overrides in checks]
         append!(arms, [((; growth_two(element, loose_targets(element))..., overrides...), kept) for (overrides, kept) in zip(checks, (true, true, true, !jumps))])
         for (overrides, kept) in arms
-            landed = only(unwrap(logit_solve_lambda(gains, element(4); settings = PathFollowingSettings{element}(; overrides...))))
+            landed = only(unwrap(logit_solve_lambda(gains, element(4); settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...))))
             @test agreeing(first_choices(-landed.logits), reference.first_choices) == kept
         end
     end
@@ -408,7 +408,7 @@ end
         ((; growth_two(element, loose_targets(element))..., reach = Inf32), true), ((; growth_two(element, loose_targets(element))..., reach = Inf32, split_check = nothing), true),
     )
     for (overrides, kept) in arms
-        landed = only(unwrap(logit_solve_lambda(gains, element(4); settings = PathFollowingSettings{element}(; overrides...))))
+        landed = only(unwrap(logit_solve_lambda(gains, element(4); settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...))))
         @test agreeing(first_choices(-landed.logits), reference.first_choices) == kept
     end
 end
@@ -419,7 +419,7 @@ end
     payoffs = same_noise_pitchfork(213, inv(float(10)))
     reference = branch_reference(NormalFormPass(map(float, payoffs)), 2, 4)
     gains = NormalFormGains(map(table -> element.(table), payoffs))
-    arms = ((PathFollowingSettings{element}(; growth_two(element, previous_targets(element))...), 1), (PathFollowingSettings{element}(; growth_two(element, previous_targets(element))..., split_check = nothing), 0))
+    arms = ((PathFollowingSettings{element}(; max_steps = STEP_BUDGET, growth_two(element, previous_targets(element))...), 1), (PathFollowingSettings{element}(; max_steps = STEP_BUDGET, growth_two(element, previous_targets(element))..., split_check = nothing), 0))
     for (settings, refusals) in arms
         tracer = started_tracer(gains, settings)
         tracer, _ = GameTracing.path_step!!(tracer, element(4), settings.max_steps, (;))
@@ -477,7 +477,7 @@ end
     # stalls near the pitchfork (issue #132). Measured: one stall of the 7 on CI's runner and on a Haswell, none on a
     # Meteor Lake; the cap is twice that.
     stalls = String[]
-    @testset "$label" for (label, settings) in ["default" => BifurcationKitSettings{Float32}(); arm_variants(ARM_WEIGHTS); path_settings()]
+    @testset "$label" for (label, settings) in ["default" => BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET); arm_variants(ARM_WEIGHTS); path_settings()]
         result = traced_result(UNFOLDED_PITCHFORK_GAME, GameTracing.element_type(settings)(precision), settings)
         if is_error(result)
             failure = unwrap_error(result)
@@ -590,7 +590,7 @@ const JUMPED_TWO_ACTION_GAMES = [
         gains = NormalFormGains(map(table -> element.(table), payoffs))
         arms = (((;), true), ((; split_check = nothing), true), (growth_two(element, loose_targets(element)), true), ((; growth_two(element, loose_targets(element))..., split_check = nothing), !jumps))
         for (overrides, kept) in arms
-            landed = only(unwrap(logit_solve_lambda(gains, element(precision); settings = PathFollowingSettings{element}(; overrides...))))
+            landed = only(unwrap(logit_solve_lambda(gains, element(precision); settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...))))
             @test agreeing(first_choices(-landed.logits), reference.first_choices) == kept
         end
     end
@@ -619,7 +619,7 @@ const PREVIOUS_TARGET_JUMPS = [
         # The default targets keep each branch without the split check too.
         arms = ((;), (; split_check = nothing), loose_targets(element), (; loose_targets(element)..., split_check = nothing))
         for (overrides, kept) in zip(arms, (true, true, !jumps_checked, !jumps))
-            settings = PathFollowingSettings{element}(; overrides...)
+            settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...)
             landed = only(unwrap(logit_solve_lambda(gains, element(precision); settings)))
             @test agreeing(first_choices(-landed.logits), reference.first_choices) == kept
         end

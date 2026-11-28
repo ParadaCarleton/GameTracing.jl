@@ -66,7 +66,7 @@ end
 
 @testset "branch_projection applies one projection_step in the trace's norm" begin
     game = LogitGame(GAME, TARGET_PRECISION)
-    settings = BifurcationKitSettings{Float32}(step_metric = TraceGeometry{Float32}(state_weight = 3 // 10))
+    settings = BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, step_metric = TraceGeometry{Float32}(state_weight = 3 // 10))
     logits, precision = Float32[1 // 10, -1 // 5], 3.0f0 / 4 * TARGET_PRECISION
     step = projection_step(game, logits, precision, settings.step_metric)
     projected = branch_projection(game, logits, precision, settings)
@@ -84,7 +84,7 @@ end
 @testset "a projection that would leave the positive precisions throws" begin
     # From far off the branch of G = λ the Gauss–Newton step overshoots λ = 0, to λ = -4.95.
     game = LogitGame(PrecisionGainPass(), 1.0f0)
-    settings = BifurcationKitSettings{Float32}()
+    settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     @test_throws DomainError branch_projection(game, Float32[-1], 0.1f0, settings)
     # Near the branch z = λ² the same game projects to a positive precision.
     @test branch_projection(game, Float32[0.26f0], 0.5f0, settings).precision > 0
@@ -97,8 +97,8 @@ end
 end
 
 @testset "branch_projection leaves a point on the branch where it is" begin
-    traced = unwrap(trace_endpoint(LogitGame(GAME, TARGET_PRECISION), WIDTH, BifurcationKitSettings{Float32}()))
-    projected = branch_projection(LogitGame(GAME, TARGET_PRECISION), traced.logits, TARGET_PRECISION, BifurcationKitSettings{Float32}())
+    traced = unwrap(trace_endpoint(LogitGame(GAME, TARGET_PRECISION), WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
+    projected = branch_projection(LogitGame(GAME, TARGET_PRECISION), traced.logits, TARGET_PRECISION, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))
     @test maximum(abs, projected.logits .- traced.logits) < 1.0f-4
     @test abs(projected.precision - TARGET_PRECISION) < 1.0f-4 * TARGET_PRECISION
 end

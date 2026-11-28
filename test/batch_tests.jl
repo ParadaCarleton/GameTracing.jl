@@ -47,7 +47,7 @@ function landing_bytes(
         algorithm::PathFollowing.PseudoArclength,
         first_step::Real,
         bound::PathFollowing.Bound,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
     )::Integer
     PathFollowing.land!!(unwrap(init(problem, algorithm; first_step)), bound, max_steps)
     return @allocated PathFollowing.land!!(unwrap(init(problem, algorithm; first_step)), bound, max_steps)
@@ -83,7 +83,7 @@ end
         results = cpu_batch(static_game.(payoffs), lam, batch_settings(element))
         @test length(results) == length(payoffs)
         for (payoff, result) in zip(payoffs, results)
-            sequential = only(unwrap(logit_solve_lambda(NormalFormGains(payoff), lam; settings = PathFollowingSettings{element}())))
+            sequential = only(unwrap(logit_solve_lambda(NormalFormGains(payoff), lam; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))))
             @test largest_strategy_gap(unwrap(result).profile, sequential.profile) <= 256 * eps(element)
         end
     end
@@ -138,7 +138,7 @@ end
         @test length(results) == length(payoffs)
         for (payoff, result) in zip(payoffs, results)
             failure = unwrap_error(result)
-            expected = unwrap_error(logit_solve_lambda(NormalFormGains(payoff), lam; settings = PathFollowingSettings{element}(; options...)))
+            expected = unwrap_error(logit_solve_lambda(NormalFormGains(payoff), lam; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, options...)))
             @test failure.cause == expected.cause == cause
             @test close_or_equal(failure, expected, 256 * eps(element))
         end
@@ -149,7 +149,7 @@ end
     rng = fresh_rng()
     games = static_game.(drawn_payoffs(rng, Float32, (2, 2), 2))
     settings = batch_settings(Float32)
-    @test_throws "StaticLU" cpu_batch(games, 1, PathFollowingSettings{Float32}())
+    @test_throws "StaticLU" cpu_batch(games, 1, PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET))
     @test_throws "non-negative and finite" cpu_batch(games, -1, settings)
     @test_throws "non-negative and finite" cpu_batch(games, floatmax(widen(Float32)), settings)
     @test_throws "settings trace in" cpu_batch(games, 1, batch_settings(widen(Float32)))

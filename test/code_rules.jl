@@ -78,15 +78,16 @@ function package_signatures()::Vector{Type}
             for game in (LOGITNASH_GAMES.matching_pennies, OVERSHOT_GAME)
     ]
     game = LogitGame(GAME, TARGET_PRECISION)
+    settings = GameTracing.gambit_settings(Float32, GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
     seeds = Type[
-        entry_signature(trace_endpoint, game, WIDTH, BifurcationKitSettings{Float32}()),
-        entry_signature(trace_endpoint, game, WIDTH, PathFollowingSettings{Float32}()),
+        entry_signature(trace_endpoint, game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)),
+        entry_signature(trace_endpoint, game, WIDTH, PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET)),
         (
-            entry_signature(entry, gain)
+            entry_signature(entry, gain; settings)
                 for entry in (logit_solve, logit_solve_branch)
                 for gain in gains
         )...,
-        (entry_signature(logit_solve_lambda, gain, 2.0f0) for gain in gains)...,
+        (entry_signature(logit_solve_lambda, gain, 2.0f0; settings) for gain in gains)...,
         entry_signature(
             logit_solve_lambda_batch, [static_game(map(single_precision, LOGITNASH_GAMES.matching_pennies))], 2.0f0;
             settings = batch_settings(Float32), backend = CPU(), workgroupsize = 1,

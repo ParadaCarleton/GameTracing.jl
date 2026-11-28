@@ -7,7 +7,7 @@ const ROCK_PAPER_SCISSORS = ([0 -1 1; 1 0 -1; -1 1 0], [0 1 -1; -1 0 1; 1 -1 0])
 
 """Each engine's default settings in `E`, by name: BifurcationKit's as `logit_solve` builds them, and PathFollowing's."""
 function engine_settings(::Type{E})::Vector{Pair{String, EngineSettings{E}}} where {E <: Real}
-    return ["BifurcationKit" => GameTracing.gambit_settings(E, GameTracing.GAMBIT_MAX_ACCEL), "PathFollowing" => PathFollowingSettings{E}()]
+    return ["BifurcationKit" => GameTracing.gambit_settings(E, GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET), "PathFollowing" => PathFollowingSettings{E}(; max_steps = STEP_BUDGET)]
 end
 
 @testset "logit_solve_lambda agrees with Gambit's logit_solve_lambda at each precision ($engine)" for (engine, settings) in engine_settings(Float32)
@@ -110,7 +110,7 @@ function declared_float32_failure(failure::TraceFailure{Float32}, payoffs::Tuple
 end
 
 """`settings`' engine at its double-precision defaults."""
-widened_settings(::BifurcationKitSettings)::EngineSettings = GameTracing.gambit_settings(widen(Float32), GameTracing.GAMBIT_MAX_ACCEL)
+widened_settings(::BifurcationKitSettings)::EngineSettings = GameTracing.gambit_settings(widen(Float32), GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
 widened_settings(::PathFollowingSettings)::EngineSettings = PathFollowingSettings{widen(Float32)}()
 
 """
@@ -204,7 +204,7 @@ end
 @testset "a game with a player of one strategy traces under the default and each engine's settings ($element)" for element in (Float32, widen(Float32))
     # A 1x2 game and a 2x1x2 game: the lone strategy's player has an empty logit range.
     games = ((element[1 2], element[3 4]), map(table -> element.(table), ([1; 2;;; 3; 4], [5; 6;;; 7; 8], [2; 1;;; 4; 3])))
-    for payoffs in games, (engine, settings) in ["default" => BifurcationKitSettings{element}(); engine_settings(element)]
+    for payoffs in games, (engine, settings) in ["default" => BifurcationKitSettings{element}(; max_steps = STEP_BUDGET); engine_settings(element)]
         gains = NormalFormGains(payoffs)
         result = logit_solve(gains; settings)
         @test !is_error(result)
@@ -255,46 +255,46 @@ end
     @test (spent.cause, spent.stop.steps) == (TraceCause.NoConvergence{element}(GameTracing.MaxSteps), 1)
     @test unwrap_error(logit_solve_lambda(gains, 100; settings = PathFollowingSettings{element}(; max_steps = 1))).context.lam == 100
     # No precision asks for no trace, on either engine.
-    for empty_settings in (BifurcationKitSettings{element}(), PathFollowingSettings{element}())
+    for empty_settings in (BifurcationKitSettings{element}(; max_steps = STEP_BUDGET), PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
         @test isempty(unwrap(logit_solve_lambda(gains, element[]; settings = empty_settings)))
     end
     # A first correction far past a 1e-6 target is refused, and no refusal is allowed.
     let distance = CorrectorDistance{element}(; tolerance = 1.0f-7, target_correction = 1.0f-6)
-        refused = unwrap_error(logit_solve(gains; settings = PathFollowingSettings{element}(; distance, max_refusals = 0)))
+        refused = unwrap_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance, max_refusals = 0)))
         @test (refused.cause, refused.engine.failure.refusals) == (TraceCause.NoConvergence{element}(GameTracing.MaxRefusals), 1)
     end
     # The refusal factor 2 refuses a first correction past 4 times its target. Gambit's norm has no bound, so any target is refusable.
-    @test !is_error(logit_solve(gains; settings = PathFollowingSettings{element}(; distance = CorrectorDistance{element}(; target_correction = 100))))
+    @test !is_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance = CorrectorDistance{element}(; target_correction = 100))))
     # A settle tolerance at or past the target first correction is refused; without a target it is free.
     @test_throws ArgumentError CorrectorDistance{element}(; tolerance = 1 // 4, target_correction = 1 // 4)
     @test CorrectorDistance{element}(; tolerance = 1 // 5, target_correction = 1 // 4).tolerance == element(1 // 5)
     @test CorrectorDistance{element}(; tolerance = 1, target_correction = nothing).tolerance == 1
     # A zero settle tolerance, where the corrector settles by ulps alone, gives the default split check no scale.
     let distance = CorrectorDistance{element}(; tolerance = 0)
-        @test_throws ArgumentError PathFollowingSettings{element}(; distance)
+        @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance)
         # HalfStepCheck's own zero-tolerance check throws an ArgumentError too; only the default's names the fix.
-        @test_throws "pass split_check" PathFollowingSettings{element}(; distance)
-        @test isnothing(PathFollowingSettings{element}(; distance, split_check = nothing).split_check)
+        @test_throws "pass split_check" PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance)
+        @test isnothing(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance, split_check = nothing).split_check)
         check = GameTracing.PathFollowing.HalfStepCheck{element}(; trigger = 13 // 10, tolerance = 1 // 1000)
-        @test !is_error(logit_solve(gains; settings = PathFollowingSettings{element}(; distance, split_check = check)))
+        @test !is_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance, split_check = check)))
     end
-    @test PathFollowingSettings{element}(; distance = CorrectorDistance{element}(; tolerance = 1 // 10^6)).split_check.tolerance == 10 * element(1 // 10^6)
-    @test_throws ArgumentError logit_solve(gains; settings = PathFollowingSettings{element}(; reach = 0))
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance = CorrectorDistance{element}(; tolerance = 1 // 10^6)).split_check.tolerance == 10 * element(1 // 10^6)
+    @test_throws ArgumentError logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, reach = 0))
     # A reach finite in a wider type that rounds to Inf would switch the refusal off.
-    @test_throws ArgumentError PathFollowingSettings{element}(; reach = floatmax(widen(element)))
-    @test PathFollowingSettings{element}(; reach = Inf32).reach == Inf32
+    @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, reach = floatmax(widen(element)))
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET, reach = Inf32).reach == Inf32
     # A distance in another element type is refused.
-    @test_throws TypeError PathFollowingSettings{element}(; distance = CorrectorDistance{BigFloat}())
+    @test_throws TypeError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance = CorrectorDistance{BigFloat}())
     # A contraction limit past 1/2 in the element type throws as the settings are built.
-    @test_throws ArgumentError PathFollowingSettings{element}(; contraction_limit = 3 // 5)
-    @test PathFollowingSettings{element}(; contraction_limit = 1 // 2).contraction_limit === element(1 // 2)
+    @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, contraction_limit = 3 // 5)
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET, contraction_limit = 1 // 2).contraction_limit === element(1 // 2)
     # 2^10 / eps ulps resolve only the move off precision zero, so the second step is unresolved.
-    unresolved = unwrap_error(logit_solve(gains; maxregret = 1.0f-6, settings = PathFollowingSettings{element}(; min_step_ulps = round(Int, 2^10 / eps(element)))))
+    unresolved = unwrap_error(logit_solve(gains; maxregret = 1.0f-6, settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step_ulps = round(Int, 2^10 / eps(element)))))
     @test (unresolved.cause, unresolved.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), 1)
     # A trace sent back from its start would fall below precision zero, so every step it tries is refused and halves,
     # until the step is below resolution. Without the orientation check, a step of a few ulps rounds above zero and
     # the trace creeps there.
-    reversed = started_tracer(gains, PathFollowingSettings{element}())
+    reversed = started_tracer(gains, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
     reversed.tangent .*= -1
     recorder = GameTracing.BranchRecorder(gains, zero(element), 1)
     below = unwrap_error(GameTracing.recorded_points(reversed, recorder, element(100), 10, (;)))
@@ -302,31 +302,31 @@ end
     @test below.engine.failure.last_refusal == GameTracing.PathFollowing.AcceptRefused
     @test below.stop.precision == 0 && isempty(recorder.precisions)
     poisoned = NormalFormGains((element[NaN32 0; 0 0], element[0 0; 0 0]))
-    @test unwrap_error(logit_solve(poisoned; settings = PathFollowingSettings{element}())).cause == TraceCause.NotFinite{element}(GameTracing.AtStart)
+    @test unwrap_error(logit_solve(poisoned; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))).cause == TraceCause.NotFinite{element}(GameTracing.AtStart)
     # A failure at the start names the lowest precision asked for.
-    poisoned_start = unwrap_error(logit_solve_lambda(poisoned, [2, 1]; settings = PathFollowingSettings{element}()))
+    poisoned_start = unwrap_error(logit_solve_lambda(poisoned, [2, 1]; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
     @test (poisoned_start.cause, poisoned_start.context) == (TraceCause.NotFinite{element}(GameTracing.AtStart), (; lam = element(1)))
     # Step control without its turn and contraction terms still solves.
-    plain = PathFollowingSettings{element}(; target_contraction = nothing, target_turn = nothing)
+    plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, target_contraction = nothing, target_turn = nothing)
     @test GameTracing.max_regret(gains, unwrap(logit_solve(gains; settings = plain)).logits) <= GameTracing.default_maxregret(element) * GameTracing.payoff_range(gains)
-    @test_throws ArgumentError logit_solve_lambda(gains, -1; settings = PathFollowingSettings{element}())
+    @test_throws ArgumentError logit_solve_lambda(gains, -1; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
     # No step cap by default; the growth bound then must stay finite.
-    @test PathFollowingSettings{element}().max_step == Inf32
-    @test_throws ArgumentError logit_solve(gains; settings = PathFollowingSettings{element}(; max_step_growth = Inf32))
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).max_step == Inf32
+    @test_throws ArgumentError logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step_growth = Inf32))
 end
 
 @testset "both engines default to one step metric and Gambit's step growth ($element)" for element in (Float32, widen(Float32))
     metric = GameTracing.default_step_metric(element)
     @test (metric.distance, metric.precision_term) == (FisherDistance, LogPrecisionTerm)
     @test TraceGeometry{element}(; state_weight = 3 // 10).precision_term == LogPrecisionTerm
-    gambit = GameTracing.gambit_settings(element, GameTracing.GAMBIT_MAX_ACCEL)
-    bare = BifurcationKitSettings{element}()
-    @test gambit.step_metric == PathFollowingSettings{element}().step_metric == metric
+    gambit = GameTracing.gambit_settings(element, GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
+    bare = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET)
+    @test gambit.step_metric == PathFollowingSettings{element}(; max_steps = STEP_BUDGET).step_metric == metric
     @test typeof(gambit) === typeof(bare)
     @testset "bare BifurcationKitSettings field $name matches gambit_settings" for name in fieldnames(BifurcationKitSettings)
         @test getfield(gambit, name) == getfield(bare, name)
     end
-    @test PathFollowingSettings{element}().max_step_growth == element(GameTracing.GAMBIT_MAX_ACCEL) == StepControl{element}().max_step_growth
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).max_step_growth == element(GameTracing.GAMBIT_MAX_ACCEL) == StepControl{element}().max_step_growth
 end
 
 @testset "Gambit's growth constant is pygambit's default" begin
@@ -363,34 +363,34 @@ end
     narrow = NormalFormGains((element[0 1 // 1024; 0 0], element[0 0; 0 0]))
     @test GameTracing.opening_step(LogitGame(narrow, floatmax(element)), target, Inf32) ≈ 1024 / big(floatmax(element)) rtol = 1 // 10^4
     # PathFollowing's tracer starts at the same step.
-    tracer = started_tracer(gains, PathFollowingSettings{element}())
+    tracer = started_tracer(gains, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
     @test tracer.step_length == GameTracing.opening_step(game, GameTracing.default_step_metric(element), Inf32)
 end
 
 @testset "a pass without gap_bound fails at the opening, naming the method to define" begin
     game = LogitGame(UnboundedPass(GAME), TARGET_PRECISION)
-    @test_throws ArgumentError trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}())
+    @test_throws ArgumentError trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))
     # The type prints with the module that holds the test games, `Main.TestHelpers` under the test runner.
     @test_throws r"define GameTracing\.gap_bound\(::(\w+\.)*UnboundedPass" GameTracing.gap_bound(game.pass!!)
 end
 
 @testset "Gambit's max_accel sets the growth limit ($element)" for element in (Float32, widen(Float32))
-    faster = GameTracing.gambit_settings(element, 2)
+    faster = GameTracing.gambit_settings(element, 2; max_steps = STEP_BUDGET)
     @test (faster.step_control.max_step_growth, faster.aggressiveness) == (2, 1)
     # BifurcationKit's growth limit must exceed 1: at 1 the step control only refuses.
-    held = GameTracing.gambit_settings(element, 1)
+    held = GameTracing.gambit_settings(element, 1; max_steps = STEP_BUDGET)
     @test isnothing(held.step_control.max_step_growth) && iszero(held.aggressiveness)
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.stag_hunt))
-    steps = Dict(accel => length(unwrap(logit_solve_branch(gains; maxregret = 1.0f-4, max_accel = accel))) for accel in (1, 2))
+    steps = Dict(accel => length(unwrap(logit_solve_branch(gains; maxregret = 1.0f-4, settings = GameTracing.gambit_settings(element, accel; max_steps = STEP_BUDGET)))) for accel in (1, 2))
     @test steps[1] > steps[2]
 end
 
 @testset "PathFollowing keeps Gambit's branch where a long step ran back along it ($element)" for element in (Float32, widen(Float32))
     gains = NormalFormGains(map(table -> element.(table), REVERSAL_GAME))
-    checked = unwrap(logit_solve(gains; maxregret = 1.0f-4, settings = PathFollowingSettings{element}()))
+    checked = unwrap(logit_solve(gains; maxregret = 1.0f-4, settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
     oracle = gambit_strategies(REVERSAL_GAME, checked.lam)
     @test largest_gap(checked.profile, oracle.strategies) < profile_bound(checked) + GAMBIT_PROBABILITY_TOLERANCE
-    gap_to_checked(overrides) = largest_gap(unwrap(logit_solve(gains; maxregret = 1.0f-4, settings = PathFollowingSettings{element}(; overrides...))).profile, checked.profile)
+    gap_to_checked(overrides) = largest_gap(unwrap(logit_solve(gains; maxregret = 1.0f-4, settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...))).profile, checked.profile)
     # The orientation check alone keeps the branch. At the previous targets the split check alone misses the long step,
     # as its half steps run back too, and the trace ends elsewhere, as it does without either check.
     @test gap_to_checked((; split_check = nothing)) < 1 // 1000
@@ -401,7 +401,7 @@ end
     # At the loose targets, growth 2, the summed metric and trigger 1, the split check alone refuses the long step too;
     # without either check the trace ends elsewhere there as well.
     summed = (; loose_targets(element)..., max_step_growth = 2, step_metric = TraceGeometry{element}(; distance = SummedDistance, state_weight = 1))
-    trigger_one = GameTracing.PathFollowing.HalfStepCheck{element}(; trigger = 1, tolerance = PathFollowingSettings{element}().split_check.tolerance)
+    trigger_one = GameTracing.PathFollowing.HalfStepCheck{element}(; trigger = 1, tolerance = PathFollowingSettings{element}(; max_steps = STEP_BUDGET).split_check.tolerance)
     @test gap_to_checked((; summed..., orientation_check = nothing, split_check = trigger_one)) < 1 // 1000
     @test gap_to_checked((; summed..., orientation_check = nothing, split_check = nothing)) > 1 // 2
 end
@@ -440,25 +440,25 @@ end
     rng = Xoshiro(6)
     payoffs = ntuple(_ -> randn(rng, (20, 20)), 2)
     wide = widen(Float32)
-    for settings in (PathFollowingSettings{wide}(), BifurcationKitSettings{wide}())
+    for settings in (PathFollowingSettings{wide}(; max_steps = STEP_BUDGET), BifurcationKitSettings{wide}(; max_steps = STEP_BUDGET))
         @test !is_error(logit_solve(NormalFormGains(payoffs); maxregret = 1.0f-4, settings))
     end
     # A declared Float32 failure. The Newton step is ill-conditioned at the fold, and Gambit's norm counts the saturated
     # strategies' log probabilities, so its error there passes any rounding allowance. Fisher–Rao ignored them.
     narrow = NormalFormGains(map(table -> Float32.(table), payoffs))
-    path_following = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = PathFollowingSettings{Float32}()))
+    path_following = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET)))
     @test path_following.cause == TraceCause.TraceStuck{Float32}(GameTracing.UnresolvedStep)
     # Its corrector refuses each step near the fold as Diverging or FarFromPredictor, each past its limit by 28% or more.
     # Rounding picks the attempt that ends the trace, so either reason may come last.
     @test path_following.engine.failure.last_refusal in (PathFollowing.Diverging, PathFollowing.FarFromPredictor)
     @test abs(path_following.stop.precision - 315.68f0) < 1
-    bifurcation_kit = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = BifurcationKitSettings{Float32}()))
+    bifurcation_kit = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
     @test failed_as(bifurcation_kit, TraceCause.PrecisionExhausted)
     @test bifurcation_kit.cause.stage == GameTracing.MidTrace
     @test abs(bifurcation_kit.stop.precision - 315.68f0) < 1
     # In the summed metric the turn spans about 1e-4 in λ, four Float32 ulps: Newton diverges there too.
     summed = TraceGeometry{Float32}(; distance = SummedDistance, state_weight = 1)
-    failure = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = PathFollowingSettings{Float32}(; step_metric = summed)))
+    failure = unwrap_error(logit_solve(narrow; maxregret = 1.0f-4, settings = PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET, step_metric = summed)))
     @test failed_as(failure, TraceCause.TraceStuck)
     @test abs(failure.stop.precision - 315.68f0) < 1
 end
@@ -480,14 +480,14 @@ end
     end
     pennies = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.matching_pennies))
     log_precision = TraceGeometry{element}(; precision_term = LogPrecisionTerm, state_weight = 1 // 2)
-    solved = unwrap(logit_solve(pennies; settings = PathFollowingSettings{element}(; step_metric = log_precision)))
+    solved = unwrap(logit_solve(pennies; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, step_metric = log_precision)))
     @test GameTracing.max_regret(pennies, solved.logits) <= GameTracing.default_maxregret(element) * GameTracing.payoff_range(pennies)
 end
 
 @testset "a PathFollowing step that does not converge fails at its refusal budget, or retries shorter without one ($element)" for element in (Float32, widen(Float32))
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
     distance = CorrectorDistance{element}(; tolerance = eps(element), settle_ulps = 0)
-    budget, unbounded = (PathFollowingSettings{element}(; newton_iterations = 1, distance, max_refusals) for max_refusals in (2, nothing))
+    budget, unbounded = (PathFollowingSettings{element}(; max_steps = STEP_BUDGET, newton_iterations = 1, distance, max_refusals) for max_refusals in (2, nothing))
     tracer = started_tracer(gains, budget)
     # The opening predictor passes this precision, so the first attempt corrects at it.
     precision = tracer.step_length * last(tracer.tangent) * 9 // 10
@@ -516,8 +516,8 @@ end
 
 @testset "the solvers refuse Gambit's invalid arguments" begin
     gains = NormalFormGains(map(table -> Float32.(table), LOGITNASH_GAMES.matching_pennies))
-    @test_throws ArgumentError logit_solve(gains; maxregret = 0)
-    @test_throws ArgumentError logit_solve_lambda(gains, 1; max_accel = 0.5f0)
+    @test_throws ArgumentError logit_solve(gains; maxregret = 0, settings = PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET))
+    @test_throws ArgumentError GameTracing.gambit_settings(Float32, 0.5f0; max_steps = STEP_BUDGET)
     # A wider precision can round to Inf in Float32.
     huge = floatmax(widen(Float32))
     for (_, settings) in engine_settings(Float32)
@@ -526,7 +526,7 @@ end
             @test_throws ArgumentError logit_solve_lambda(gains, lam; settings)
         end
     end
-    @test_throws ArgumentError trace_endpoint(LogitGame(gains, -1.0f0), 2, BifurcationKitSettings{Float32}())
+    @test_throws ArgumentError trace_endpoint(LogitGame(gains, -1.0f0), 2, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))
     # A target given in a wider type is checked as stored too.
     @test LogitGame{typeof(gains), Float32}(gains, 1).target_precision === 1.0f0
     @test_throws ArgumentError LogitGame{typeof(gains), Float32}(gains, huge)
@@ -536,12 +536,12 @@ end
 @testset "a zero precision gives the flat start, with no step and no log ($element)" for element in (Float32, widen(Float32))
     payoffs = map(table -> element.(table), LOGITNASH_GAMES.stag_hunt)
     for step_metric in every_geometry(element(1 // 10))
-        settings = BifurcationKitSettings{element}(; step_metric)
+        settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, step_metric)
         traced = unwrap(@test_logs trace_endpoint(LogitGame(NormalFormPass(payoffs), zero(element)), 2, settings))
         @test traced.logits == zeros(element, 2) && traced.steps == 0 && traced.logit_accuracy == 0
     end
     # A target that rounds to zero in the trace's type takes the same path.
-    rounded = unwrap(@test_logs trace_endpoint(LogitGame(NormalFormPass(payoffs), big"1e-1000"), 2, BifurcationKitSettings{element}()))
+    rounded = unwrap(@test_logs trace_endpoint(LogitGame(NormalFormPass(payoffs), big"1e-1000"), 2, BifurcationKitSettings{element}(; max_steps = STEP_BUDGET)))
     @test rounded.logits == zeros(element, 2) && rounded.steps == 0
     for (_, settings) in engine_settings(element)
         profiles = unwrap(@test_logs logit_solve_lambda(NormalFormGains(payoffs), [1, 0]; settings))
@@ -554,45 +554,47 @@ end
     pass = NormalFormPass(map(table -> element.(table), LOGITNASH_GAMES.stag_hunt))
     tiny, huge = sqrt(nextfloat(zero(element))), sqrt(floatmax(element)) * 2
     for distance in (AveragedDistance, SummedDistance, FisherDistance), target in (tiny, huge)
-        settings = BifurcationKitSettings{element}(step_metric = TraceGeometry{element}(; distance, precision_term = TargetPrecisionTerm))
+        settings = BifurcationKitSettings{element}(max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(; distance, precision_term = TargetPrecisionTerm))
         @test_throws ArgumentError trace_endpoint(LogitGame(pass, target), 2, settings)
     end
-    settings = BifurcationKitSettings{element}(step_metric = TraceGeometry{element}(distance = FisherDistance, precision_term = LogPrecisionTerm))
+    settings = BifurcationKitSettings{element}(max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(distance = FisherDistance, precision_term = LogPrecisionTerm))
     # To first order the logits are the target times the gains at even odds: (8 + 0) / 2 - (7 + 5) / 2 = -2 for each player.
     @test unwrap(trace_endpoint(LogitGame(pass, tiny), 2, settings)).logits ≈ fill(-2 * tiny, 2) rtol = 1.0f-3
 end
 
 @testset "PathFollowing's first step is finite and under max_step ($element)" for element in (Float32, widen(Float32))
     gains = NormalFormGains((element[0, 1],))
-    capped = started_tracer(gains, PathFollowingSettings{element}(; max_step = element(0.01f0)))
+    capped = started_tracer(gains, PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(0.01f0)))
     @test capped.step_length == element(0.01f0)
     # The payoff range's inverse overflows.
     flat = NormalFormGains((element[0, nextfloat(zero(element))],))
     @test GameTracing.opening_step(LogitGame(flat, one(element)), GameTracing.default_step_metric(element), Inf32) == 1
-    @test !is_error(logit_solve_lambda(flat, one(element); settings = PathFollowingSettings{element}()))
+    @test !is_error(logit_solve_lambda(flat, one(element); settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
 end
 
 @testset "the solvers return profiles in the payoffs' element type and refuse settings in another" begin
     for element in (Float32, float(Int))
         gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
         @test eltype(gains) == element
-        @test unwrap(logit_solve(gains)).lam isa element
-        @test eltype(unwrap(logit_solve(gains)).logits) == element
-        @test eltype(only(unwrap(logit_solve_lambda(gains, 2))).logits) == element
+        settings = GameTracing.gambit_settings(element, GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
+        @test unwrap(logit_solve(gains; settings)).lam isa element
+        @test eltype(unwrap(logit_solve(gains; settings)).logits) == element
+        @test eltype(only(unwrap(logit_solve_lambda(gains, 2; settings))).logits) == element
         other = element == Float32 ? float(Int) : Float32
-        for settings in (BifurcationKitSettings{other}(), PathFollowingSettings{other}())
+        for settings in (BifurcationKitSettings{other}(; max_steps = STEP_BUDGET), PathFollowingSettings{other}(; max_steps = STEP_BUDGET))
             @test_throws ArgumentError logit_solve_lambda(gains, 2; settings)
             @test_throws ArgumentError logit_solve_branch(gains; settings)
             @test_throws ArgumentError logit_solve(gains; settings)
         end
-        @test unwrap(logit_solve(gains; settings = PathFollowingSettings{element}())).lam isa element
+        @test unwrap(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))).lam isa element
     end
     # Integer payoffs trace in `float(Int)`, as Julia promotes them.
     integer = NormalFormGains(ROCK_PAPER_SCISSORS)
     @test eltype(integer) == Int
-    @test eltype(unwrap(logit_solve(integer)).logits) == float(Int)
-    @test eltype(only(unwrap(logit_solve_lambda(integer, 2))).logits) == float(Int)
-    @test_throws ArgumentError logit_solve(integer; settings = BifurcationKitSettings{Float32}())
+    widest = GameTracing.gambit_settings(float(Int), GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
+    @test eltype(unwrap(logit_solve(integer; settings = widest)).logits) == float(Int)
+    @test eltype(only(unwrap(logit_solve_lambda(integer, 2; settings = widest))).logits) == float(Int)
+    @test_throws ArgumentError logit_solve(integer; settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))
 end
 
 @testset "LogitQREProfile computes its profile from its logits and takes no profile" begin
@@ -627,7 +629,7 @@ end
     end
     for window in (0, -1)
         @test_throws ArgumentError GameTracing.BranchRecorder(gains, zero(element), window)
-        @test_throws ArgumentError logit_solve(gains; stall_window = window, settings = PathFollowingSettings{element}())
+        @test_throws ArgumentError logit_solve(gains; stall_window = window, settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
     end
 end
 
@@ -666,10 +668,10 @@ end
     @test isfinite(ceiling^2) && ceiling == exp2(2 * (precision(element) - 1))
     # Float16's eps^-2 squared overflows, so a Float16 regret trace throws before it starts.
     @test_throws ArgumentError GameTracing.precision_ceiling(Float16)
-    @test_throws "cannot hold the square" logit_solve(NormalFormGains(map(table -> Float16.(table), LOGITNASH_GAMES.prisoners_dilemma)); settings = PathFollowingSettings{Float16}())
+    @test_throws "cannot hold the square" logit_solve(NormalFormGains(map(table -> Float16.(table), LOGITNASH_GAMES.prisoners_dilemma)); settings = PathFollowingSettings{Float16}(; max_steps = STEP_BUDGET))
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
     # A plain norm scales its steps by the target, so it traces only to a set precision.
-    plain = BifurcationKitSettings{element}(; step_metric = TraceGeometry{element}(; precision_term = TargetPrecisionTerm))
+    plain = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(; precision_term = TargetPrecisionTerm))
     @test_throws ArgumentError logit_solve(gains; settings = plain)
     @test_throws ArgumentError logit_solve_branch(gains; settings = plain)
     @test !is_error(logit_solve_lambda(gains, 100; settings = plain))
@@ -684,15 +686,16 @@ end
     @test_throws MethodError logit_solve_lambda(gains, past; stall_window = 1, settings)
 end
 
-@testset "no step or refusal budget by default, and a negative budget throws ($element)" for element in (Float32, widen(Float32))
-    @test isnothing(BifurcationKitSettings{element}().max_steps)
-    @test isnothing(PathFollowingSettings{element}().max_steps) && isnothing(PathFollowingSettings{element}().max_refusals)
+@testset "every trace sets a step budget, no refusal budget by default, and a negative budget throws ($element)" for element in (Float32, widen(Float32))
+    @test_throws UndefKeywordError BifurcationKitSettings{element}()
+    @test_throws UndefKeywordError PathFollowingSettings{element}()
+    @test_throws UndefKeywordError GameTracing.gambit_settings(element, GameTracing.GAMBIT_MAX_ACCEL)
+    gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.matching_pennies))
+    @test_throws UndefKeywordError logit_solve(gains)
+    @test_throws UndefKeywordError logit_solve_lambda(gains, 1)
+    @test BifurcationKitSettings{element}(; max_steps = 7).max_steps == 7 == PathFollowingSettings{element}(; max_steps = 7).max_steps
+    @test isnothing(PathFollowingSettings{element}(; max_steps = 7).max_refusals)
     @test_throws ArgumentError BifurcationKitSettings{element}(; max_steps = -1)
     @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = -1)
-    @test_throws ArgumentError PathFollowingSettings{element}(; max_refusals = -1)
-    # Each engine traces to its target with no budget.
-    gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.matching_pennies))
-    for settings in (BifurcationKitSettings{element}(), PathFollowingSettings{element}())
-        @test !is_error(trace_endpoint(LogitGame(gains, element(10)), logit_count(gains), settings))
-    end
+    @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = 7, max_refusals = -1)
 end

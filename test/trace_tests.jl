@@ -7,7 +7,7 @@ using Random: Random
     result = trace_endpoint(
         LogitGame(GAME, TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}(),
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET),
     )
     @test !is_error(result)
     @test residual_norm(GAME, unwrap(result).logits, TARGET_PRECISION) < 1.0f-4
@@ -15,12 +15,13 @@ end
 
 @testset "tangent and bordered solver choices reach the same unique equilibrium" begin
     game = LogitGame(GAME, TARGET_PRECISION)
-    reference = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}())).logits
+    reference = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))).logits
     for settings in (
-            BifurcationKitSettings{Float32}(tangent = BifurcationKit.Secant()),
-            BifurcationKitSettings{Float32}(bordered_solver = BorderingSolve, orientation_check = false),
-            BifurcationKitSettings{Float32}(step_control = nothing),
+            BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, tangent = BifurcationKit.Secant()),
+            BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, bordered_solver = BorderingSolve, orientation_check = false),
+            BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, step_control = nothing),
             BifurcationKitSettings{Float32}(
+                max_steps = STEP_BUDGET,
                 step_control = StepControl{Float32}(distance_limit = nothing),
                 corrector = CorrectorSettings{Float32}(contraction_limit = nothing),
             ),
@@ -51,7 +52,7 @@ end
     result = trace_endpoint(
         LogitGame(GAME, TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}();
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET);
         keep_going = refuse_all,
     )
     @test failed_as(unwrap_error(result), TraceCause.TraceStuck)
@@ -86,7 +87,7 @@ end
     result = trace_endpoint(
         LogitGame(GAME, TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}();
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET);
         keep_going = StopPast(0.75f0 * TARGET_PRECISION),
     )
     failure = unwrap_error(result)
@@ -107,7 +108,7 @@ end
     result = trace_endpoint(
         LogitGame(GAME, TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}();
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET);
         keep_going = OnTheBranch(GAME),
     )
     @test !is_error(result)
@@ -118,7 +119,7 @@ end
     result = trace_endpoint(
         LogitGame(broken, TARGET_PRECISION),
         WIDTH,
-        BifurcationKitSettings{Float32}();
+        BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET);
         context = (; label = :broken),
     )
     @test failed_as(unwrap_error(result), TraceCause.NotFinite)
@@ -140,7 +141,7 @@ function (pass::InPlacePass)(arguments::Any...)::Nothing
 end
 
 @testset "a pass that returns nothing, as before pass!!, throws an ArgumentError that names what to return" begin
-    settings = BifurcationKitSettings{Float32}()
+    settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     @test_throws "pass!! must return (gain, gain_slope, gain_precision_slope)" trace_endpoint(LogitGame(InPlacePass(GAME), TARGET_PRECISION), WIDTH, settings)
     gains = NormalFormGains(map(single_precision, LOGITNASH_GAMES.matching_pennies))
     game = LogitGame(InPlacePass(gains), TARGET_PRECISION)
@@ -159,7 +160,7 @@ end
     for state_weight in (0.0f0, 1.0f0, -0.5f0, NaN32)
         @test_throws ArgumentError GameTracing.palc_geometry(TraceGeometry{Float32}(; state_weight), FOLD_GAME, 1, 2.0f0)
     end
-    result = trace_endpoint(LogitGame(FOLD_GAME, 2.0f0), 1, BifurcationKitSettings{Float32}())
+    result = trace_endpoint(LogitGame(FOLD_GAME, 2.0f0), 1, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET))
     @test !is_error(result)
     @test residual_norm(FOLD_GAME, unwrap(result).logits, 2.0f0) < 1.0f-3
 end
@@ -167,17 +168,17 @@ end
 
 @testset "BifurcationKit's smallest step is zero, so its halving ends only at a zero step" begin
     for element in (Float16, Float32, float(Int))
-        settings = BifurcationKitSettings{element}()
+        settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET)
         @test GameTracing.continuation_options(settings, one(element), 1, TARGET_PRECISION).dsmin ==
             zero(element)
     end
 end
 
 @testset "an orientation check without a determinant throws; the turn test runs with or without the check" begin
-    @test_throws ArgumentError BifurcationKitSettings{Float32}(bordered_solver = BorderingSolve)
-    bordering = BifurcationKitSettings{Float32}(bordered_solver = BorderingSolve, orientation_check = false)
+    @test_throws ArgumentError BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, bordered_solver = BorderingSolve)
+    bordering = BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, bordered_solver = BorderingSolve, orientation_check = false)
     @test_throws ArgumentError GameTracing.palc_algorithm(bordering, LogitGame(GAME, TARGET_PRECISION), WIDTH; orientation_check = true)
-    for (settings, check) in ((BifurcationKitSettings{Float32}(), true), (bordering, false), (BifurcationKitSettings{Float32}(orientation_check = false), false))
+    for (settings, check) in ((BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET), true), (bordering, false), (BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, orientation_check = false), false))
         algorithm = GameTracing.palc_algorithm(settings, LogitGame(GAME, TARGET_PRECISION), WIDTH)
         @test algorithm.orientation_check == check
         @test algorithm.step_control.max_turn == 1
@@ -185,10 +186,11 @@ end
 end
 
 @testset "pass-through keywords and the corrector reach BifurcationKit $element" for element in (Float32, float(Int))
-    default = GameTracing.palc_algorithm(BifurcationKitSettings{element}(), LogitGame(GAME, TARGET_PRECISION), WIDTH)
+    default = GameTracing.palc_algorithm(BifurcationKitSettings{element}(; max_steps = STEP_BUDGET), LogitGame(GAME, TARGET_PRECISION), WIDTH)
     @test isnothing(default.corrector)
     free = BifurcationKit.FreeParameterNewton()
     settings = BifurcationKitSettings{element}(
+        max_steps = STEP_BUDGET,
         palc_corrector = free,
         palc_options = (; _bothside = true),
         continuation_options = (; detect_loop = true),
@@ -203,11 +205,11 @@ end
 
 @testset "an option that names a keyword the trace sets itself throws ($element)" for element in (Float32, float(Int))
     for palc_options in ((; θ = one(element) / 4), (; orientation_check = false), (; dotθ = BifurcationKit.DotTheta()))
-        settings = BifurcationKitSettings{element}(; palc_options)
+        settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, palc_options)
         @test_throws ArgumentError GameTracing.palc_algorithm(settings, LogitGame(GAME, TARGET_PRECISION), WIDTH)
     end
     for continuation_options in ((; p_max = one(element) / 2), (; max_steps = 3), (; newton_options = BifurcationKit.NewtonPar()))
-        settings = BifurcationKitSettings{element}(; continuation_options)
+        settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, continuation_options)
         @test_throws ArgumentError GameTracing.continuation_options(settings, one(element), 50, TARGET_PRECISION)
     end
 end
@@ -320,7 +322,7 @@ end
                 1.0f-3 * (1 + maximum(abs, jacobian))
         end
     end
-    traced = unwrap(trace_endpoint(game, 2, BifurcationKitSettings{Float32}()))
+    traced = unwrap(trace_endpoint(game, 2, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
     @test residual_norm(pass, traced.logits, 3.0f0) < 1.0f-4
 end
 
@@ -354,7 +356,7 @@ end
 end
 
 @testset "a restart that cannot be solved ends its segment at the opening; an unexpected exception propagates" begin
-    settings = BifurcationKitSettings{Float32}()
+    settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     game = LogitGame(GAME, TARGET_PRECISION)
     problem = GameTracing.branch_problem(
         game,
@@ -409,7 +411,7 @@ end
 end
 
 @testset "ended_segment keeps the opening when a segment throws before accepting a point" begin
-    settings = BifurcationKitSettings{Float32}()
+    settings = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     problem = GameTracing.branch_problem(
         LogitGame(GAME, TARGET_PRECISION),
         zeros(Float32, WIDTH + 1),

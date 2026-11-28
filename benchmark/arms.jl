@@ -571,7 +571,7 @@ rows to `output`, and a PITCHFORK line per scale and variant to `io`.
 """
 function pitchfork_benchmark(output::AbstractString, io::IO, draws::Integer, seed::Integer)::AbstractVector{UnfoldedRow}
     println(io, "SEED | ", seed)
-    variants = filter(pitchfork_variant, benchmark_variants("full", BifurcationKitSettings{Float32}()))
+    variants = filter(pitchfork_variant, benchmark_variants("full", BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
     # Scales run along the second axis, so the draws come scale by scale, in the order the rows list them.
     rows::Vector{UnfoldedRow} = reduce(vcat, vec(unfolded_rows.((Xoshiro(seed),), permutedims(collect(UNFOLDING_SCALES)), 1:draws, (variants,))))
     write(output, string("scale,draw,variant,status,steps,crossings,principal\n", join(map(csv_line, rows))))
@@ -627,7 +627,7 @@ function main(output::AbstractString, scope::AbstractString, io::IO)::AbstractVe
     if scope == "pitchfork"
         return pitchfork_benchmark(output, io, UNFOLDING_DRAWS, UNFOLDING_SEED)
     end
-    return benchmark_rows(output, scope_cases(scope), benchmark_variants(scope, BifurcationKitSettings{Float32}()), benchmark_path_variants(scope), io)
+    return benchmark_rows(output, scope_cases(scope), benchmark_variants(scope, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)), benchmark_path_variants(scope), io)
 end
 
 # Run as a script; the code rules load this file as a module and run `main` themselves.

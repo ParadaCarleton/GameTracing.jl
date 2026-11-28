@@ -4,7 +4,7 @@ using LinearAlgebra: LAPACKException, SingularException
 using Moshi.Data: variant_type, variants
 using PathFollowing: PathFollowing
 
-const FAILURE_SETTINGS = BifurcationKitSettings{Float32}(max_step = 0.05f0)
+const FAILURE_SETTINGS = BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, max_step = 0.05f0)
 
 @testset "a non-finite response past a precision stops the trace short of it" begin
     result = trace_endpoint(
@@ -98,6 +98,7 @@ end
 @testset "a corrector reach too short to hold any step ends the trace" begin
     result = trace_endpoint(
         LogitGame(FOLD_GAME, 2.0f0), 1, BifurcationKitSettings{Float32}(
+            max_steps = STEP_BUDGET,
             corrector = CorrectorSettings{Float32}(reach = 1.0f-6),
             max_step = 0.1f0,
         )
@@ -312,11 +313,11 @@ end
 function reached_at(game::LogitGame, gaps::AbstractVector{E}, accuracy::E)::GameTracing.TraceResult{E} where {E <: Real}
     target = E(game.target_precision)
     progress = GameTracing.TraceProgress(collect(gaps), target, 1, zero(E), target, zero(gaps), one(E), false)
-    return GameTracing.reached_state(progress, ran_outcome(accuracy), game, pass_workspace(game.pass!!, progress.gaps), BifurcationKitSettings{E}(), (;))
+    return GameTracing.reached_state(progress, ran_outcome(accuracy), game, pass_workspace(game.pass!!, progress.gaps), BifurcationKitSettings{E}(; max_steps = STEP_BUDGET), (;))
 end
 
 @testset "the endpoint passes one more pinned Newton correction, or the trace fails ($element)" for element in (Float32, widen(Float32))
-    tolerance = BifurcationKitSettings{element}().corrector.logit_tolerance
+    tolerance = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET).corrector.logit_tolerance
     # Under its onset the noise is off: the gain is `level`, the root `w = level`, and `δ / λ` off it a correction `δ`.
     flat = LogitGame(NoisyFlatPass(element(1 // 2), element(1.0f-7), element(10), UInt(1)), one(element))
     settled = unwrap(reached_at(flat, element[1 // 2 + tolerance / 2], zero(element)))

@@ -40,7 +40,7 @@ end
 
 BifurcationKit PALC controls for `trace_endpoint`, in `(w, λ)` with `w = logits / λ` the payoff gaps and `λ` the
 precision. Step sizes are arclength in `step_metric`'s norm (`StepDistance`). The defaults are
-`gambit_settings(E, GAMBIT_MAX_ACCEL)`: Gambit's growth limit. The first step comes from the game (`opening_step`).
+`gambit_settings(E, GAMBIT_MAX_ACCEL; max_steps)`: Gambit's growth limit. The first step comes from the game (`opening_step`).
 
 - `max_step`: the largest arclength step, which also caps the first. A step whose corrector fails halves; the trace ends as
   `TraceStuck` once its predictor moves the point no more than a few ulps of its size (`step_unresolved`).
@@ -52,9 +52,10 @@ precision. Step sizes are arclength in `step_metric`'s norm (`StepDistance`). Th
 - `corrector`: a `CorrectorSettings`.
 - `step_metric`: a `TraceGeometry`, the norm a trace steps in and its state weight. The default is
   `default_step_metric`, both engines' default. The first tangent is the exact tangent at the flat start (`opening_tangent`).
-- `max_steps`: continuation steps before the trace fails as `NoConvergence` (`MaxSteps`), or `nothing` (the default)
-  for no limit. A trace then ends at its target or where it cannot go on: an unresolved step, an unmoved point, a stall
-  at rounding noise or a broken solve.
+- `max_steps`: continuation steps before the trace fails as `NoConvergence` (`MaxSteps`). It has no default: no
+  measured budget fits every game, and a trace that never meets its target must still end. Inside the budget a trace
+  ends at its target or where it cannot go on: an unresolved step, an unmoved point, a stall at rounding noise or a
+  broken solve.
 - `tangent`: BifurcationKit's tangent algorithm, passed to PALC as is. `Bordered()` (the default) solves the bordered
   Jacobian system. `Secant()` extrapolates the last two points and saves that solve. Do not use it where a small payoff
   perturbation unfolds a pitchfork: there it crosses onto another arm (the test "a pitchfork unfolded by a payoff
@@ -83,7 +84,7 @@ struct BifurcationKitSettings{
     aggressiveness::E
     step_metric::TraceGeometry{E}
     corrector::CorrectorSettings{E}
-    max_steps::Union{Nothing, Int}
+    max_steps::Int
     tangent::T
     bordered_solver::BorderedSolver
     step_control::Union{Nothing, StepControl{E}}
@@ -99,7 +100,7 @@ function BifurcationKitSettings{E}(;
         aggressiveness::Real = E(GAMBIT_MAX_ACCEL) - one(E),
         step_metric::TraceGeometry{E} = default_step_metric(E),
         corrector::CorrectorSettings{E} = CorrectorSettings{E}(),
-        max_steps::Union{Nothing, Integer} = nothing,
+        max_steps::Integer,
         tangent::T = BifurcationKit.Bordered(),
         bordered_solver::BorderedSolver = MatrixSolve,
         step_control::Union{Nothing, StepControl{E}} = StepControl{E}(),
@@ -234,13 +235,13 @@ end
 
 """
 BifurcationKit's continuation parameters for `settings`, from precision zero to `target_precision`, with first step
-`step_length` and at most `max_steps` steps, all of `Int` for `nothing` (`steps_left`). Eigenvalues, fold and bifurcation detection serve bifurcation diagrams; the trace reads
+`step_length` and at most `max_steps` steps. Eigenvalues, fold and bifurcation detection serve bifurcation diagrams; the trace reads
 only its endpoint.
 """
 function continuation_options(
         settings::BifurcationKitSettings{E},
         step_length::E,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
         target_precision::Real,
     )::BifurcationKit.ContinuationPar where {E <: Real}
     own = (;
@@ -250,7 +251,7 @@ function continuation_options(
         a = settings.aggressiveness,
         p_min = zero(E),
         p_max = E(target_precision),
-        max_steps = something(max_steps, typemax(Int)),
+        max_steps,
         newton_options = BifurcationKit.NewtonPar(;
             # Only `CorrectorReach` converges a corrector (`settled`), and an exact root.
             tol = zero(E),
@@ -268,10 +269,6 @@ function continuation_options(
     )
     return BifurcationKit.ContinuationPar(; added_options(own, settings.continuation_options)...)
 end
-
-"""The steps a trace under the step budget `limit` has left after `steps`: `nothing` for no limit."""
-steps_left(::Nothing, ::Integer)::Nothing = nothing
-steps_left(limit::Integer, steps::Integer)::Integer = limit - steps
 
 """`merge(own, options)`, or an `ArgumentError` where `options` names a keyword of `own`, which the trace sets itself."""
 function added_options(own::NamedTuple, options::NamedTuple)::NamedTuple
@@ -298,7 +295,7 @@ function trace_iterator(
         finalise::TraceFinalise,
         corrector::CorrectorReach,
         step_length::E,
-        max_steps::Union{Nothing, Integer},
+        max_steps::Integer,
     )::BifurcationKit.ContIterable where {E <: Real}
     return continuation_iterator(
         branch_problem(game, start, last(start), pass_work; record_from_solution = trace_record_point),
@@ -428,7 +425,7 @@ shrinks the step. `redraw(logits, λ, shift)` swaps the game mid-trace; only `Bi
 (`check_redraw`). `context`, a `NamedTuple`, rides on every failure as its own field (`TraceFailure`).
 
 A non-finite start fails `NotFinite` (`AtStart`), and a zero target returns the flat start with no step. A trace that
-stops short fails `NoConvergence` (`MaxSteps`) when it spends a set `settings.max_steps`, and `TraceStuck`, `Singular` or
+stops short fails `NoConvergence` (`MaxSteps`) when it spends `settings.max_steps`, and `TraceStuck`, `Singular` or
 `PrecisionExhausted` otherwise (`TraceCause`). The point at the target passes one more Newton correction there,
 settled in Gambit's norm, or fails.
 """
@@ -592,7 +589,7 @@ function guarded_trace(
                 finalise,
                 corrector,
                 finalise.slot[].step_length,
-                steps_left(settings.max_steps, opening.steps),
+                settings.max_steps - opening.steps,
             ),
             start,
             finalise.slot[].factorization,
@@ -845,7 +842,7 @@ that would not correct (`UncorrectedStart`), a broken linear solve (`Singular`, 
 (`UnresolvedStep`), a point that did not move (`UnmovedPoint`), `max_steps` spent (`MaxSteps`), or else `keep_going` or
 a refusal (`StoppedShort`).
 """
-function stop_cause(progress::TraceProgress{E}, outcome::NamedTuple, max_steps::Union{Nothing, Integer})::TraceCause.Type{E} where {E <: Real}
+function stop_cause(progress::TraceProgress{E}, outcome::NamedTuple, max_steps::Integer)::TraceCause.Type{E} where {E <: Real}
     uncorrected_start(outcome.exception) && return TraceCause.TraceStuck{E}(UncorrectedStart)
     isnothing(outcome.exception) || return TraceCause.Singular{E}(MidTrace)
     outcome.unresolved && return TraceCause.TraceStuck{E}(UnresolvedStep)

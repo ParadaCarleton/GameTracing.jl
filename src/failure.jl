@@ -5,8 +5,8 @@ using Moshi.Derive: @derive
 using PathFollowing: PathFollowing
 
 """
-Which opt-in budget a trace that did not converge spent: its `max_steps` (`MaxSteps`) or a PathFollowing step's
-`max_refusals` (`MaxRefusals`). Each budget defaults to `nothing`, no limit, and then never ends a trace.
+Which budget a trace that did not converge spent: its `max_steps` (`MaxSteps`), which every trace sets, or a
+PathFollowing step's `max_refusals` (`MaxRefusals`), which defaults to `nothing`, no limit.
 """
 @enum StopLimit MaxSteps MaxRefusals
 

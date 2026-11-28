@@ -16,9 +16,10 @@ end
 
 """
 The `StuckReason`s of a trace that met a floor on its steps: a predictor (`UnresolvedStep`) or an accepted point
-(`UnmovedPoint`) that moved no coordinate past `min_step_ulps`.
+(`UnmovedPoint`) that moved no coordinate past `min_step_ulps`, or a predictor under Gambit's minimum step
+(`BelowMinStep`).
 """
-const STEP_FLOOR_STOPS = (GameTracing.UnresolvedStep, GameTracing.UnmovedPoint)
+const STEP_FLOOR_STOPS = (GameTracing.UnresolvedStep, GameTracing.UnmovedPoint, GameTracing.BelowMinStep)
 
 """Whether `failure` stuck at a floor on its steps (`STEP_FLOOR_STOPS`)."""
 function stopped_at_step_floor(failure::TraceFailure)::Bool

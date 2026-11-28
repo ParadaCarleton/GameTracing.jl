@@ -34,7 +34,7 @@ using StaticArrays: StaticArrays, SArray, SMatrix, StaticArray, StaticVector, SV
 export CurveProblem, PseudoArclength, Newton, StepControl, DeterminantSign, FixedWeights, StaticLU
 export Metric, MetricDistance, HalfStepCheck, correction_bound, frozen_metric, freeze_metric!!, metric_inner, metric_apply!!
 export GroupMemory, GroupArray, GroupVector, GroupMatrix, GroupHandle, GroupLU, GroupBarrier, LoneLane, group_array, group_view, reset_memory!
-export Tracer, Workspace, AcceptedStep, StepFailure, Refusal, Bound, @into!!, step!!, land!!, land_batch, Landing, landing_result
+export Tracer, Workspace, AcceptedStep, StepFailure, Refusal, Bound, MinimumStep, @into!!, step!!, land!!, land_batch, Landing, landing_result
 export NoRefusal, NotConverged, Diverging, NotFiniteResidual, SingularSystem, AcceptRefused, TooFast, OrientationFlip, PastBound, FarFromPredictor, SplitMismatch
 # For wrappers that convert their own `reach` and contraction limit before they build a `StepControl` and a `Newton`.
 public reach_in, contraction_limit_in

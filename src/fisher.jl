@@ -136,6 +136,36 @@ function (change::LogProbabilityChange{R, E})(from::AbstractVector{E}, to::Abstr
 end
 
 """
+    GambitTangentNorm(ranges)
+
+The norm of a tangent `[dw; dλ]` at a point `[w; λ]` in Gambit's coordinates `(log p, λ)` (path.cc), to first order:
+`√(Σ (d log pₛ)² + dλ²)` over every strategy of the players of `ranges` (`logit_ranges`), each reference strategy too.
+A logit moves `dz = λ dw + w dλ`, and `d log pₛ = dzₛ - Σₜ pₜ dzₜ` over its player's strategies. The slopes come from
+the tangent, so the norm keeps its relative accuracy at a step far under the point's rounding. Tuple ranges make it isbits.
+"""
+struct GambitTangentNorm{R} <: Function
+    ranges::R
+end
+
+function (gambit::GambitTangentNorm{R})(point::AbstractVector{E}, tangent::AbstractVector{E})::E where {R, E <: Real}
+    precision, precision_slope = last(point), last(tangent)
+    squared = abs2(precision_slope)
+    for range in gambit.ranges
+        normalizer = log_normalizer(point, range)
+        # The reference strategy's logit is zero at every point, so its slope is zero too.
+        mean_slope = zero(E)
+        for index in range
+            mean_slope += exp(log_probability(point, index, normalizer)) * (precision * tangent[index] + point[index] * precision_slope)
+        end
+        squared += abs2(mean_slope)
+        for index in range
+            squared += abs2(precision * tangent[index] + point[index] * precision_slope - mean_slope)
+        end
+    end
+    return sqrt(squared)
+end
+
+"""
 One strategy's share `π_from (eᵈ - 1 - d)` of a player's KL, `d = log π_to - log π_from`, from the log probabilities
 `from` and `to`. The shares sum to the KL as both distributions sum to one. Each share is second order in `d`, so the sum
 keeps its relative accuracy at a small KL. Past `|d| = 1/2`, where `log1pmx` loses nothing to cancellation, the share is

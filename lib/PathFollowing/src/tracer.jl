@@ -14,6 +14,8 @@ A trace's end short of its caller's goal, a Moshi sum in the step's element type
 
 - `Unresolved(last_refusal, refusals)`: a predictor below the float type's resolution. The returned tracer holds the
   step it judged: the controller's step, or the retry that did not shrink below the predictor it refuses.
+- `ShortStep(last_refusal, refusals)`: a predictor no longer than the algorithm's `min_step` (`MinimumStep`). The
+  returned tracer holds the step it judged, as for `Unresolved`.
 - `Unmoved(last_refusal, refusals)`: a corrected point that passed every test of its step but moves no coordinate past
   `min_step_ulps` ulps of the point. A landing always moves.
 - `TooManyRefusals(last_refusal, step_length, refusals)`: more refusals in one step than a set `max_refusals`. `step_length`
@@ -27,6 +29,10 @@ A variant with no field of type `E` takes it explicitly: `StepFailure.TooManySte
 # No `E <: Real` bound: Moshi's `@derive Eq` of a sum that holds a `StepFailure` builds its type at `E = Any`.
 @data StepFailure{E} begin
     struct Unresolved
+        last_refusal::Refusal
+        refusals::Int
+    end
+    struct ShortStep
         last_refusal::Refusal
         refusals::Int
     end
@@ -205,8 +211,9 @@ of the bound or stops on it. A predictor that reaches the bound is cut where its
 corrects at the bound's value, under every test of a step. A corrected point past the bound refuses as `PastBound`. The
 step sees the bound only at its predictor and corrected point: a curve that passes the bound and comes back within one
 step goes unseen. The resolution check judges the controller's step before the cut, as a landing always moves the
-point. A retry no shorter than the predictor it refuses fails `Unresolved`, and a corrected point within
-`min_step_ulps` ulps of the point fails `Unmoved`. The point must lie off the bound.
+point, and so does the `min_step` floor (`ShortStep`). A retry no shorter than the predictor it refuses fails
+`Unresolved`, and a corrected point within `min_step_ulps` ulps of the point fails `Unmoved`. The point must lie off
+the bound.
 A tracer in group memory takes its `GroupMemory` first; any other takes none.
 """
 function step!!(
@@ -229,6 +236,7 @@ function step!!(
         if unresolved(point, viewed(tracer.work.predicted), algorithm.min_step_ulps)
             return tracer, Err(StepFailure.Unresolved{E}(last_refusal, refusals))
         end
+        short_step(algorithm.min_step, point, tangent, tracer.step_length) && return tracer, Err(StepFailure.ShortStep{E}(last_refusal, refusals))
         lands = reaches(bound, point, viewed(tracer.work.predicted))
         tracer, taken = lands ? cut_predictor!!(memory, tracer, bound) : (tracer, tracer.step_length)
         tracer, attempt = attempt_step!!(memory, tracer, bound, lands, taken)

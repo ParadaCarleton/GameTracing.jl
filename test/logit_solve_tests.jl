@@ -407,6 +407,23 @@ end
     @test gap_to_checked((; summed..., orientation_check = nothing, split_check = nothing)) > 1 // 2
 end
 
+@testset "PathFollowing's minimum step is Gambit's c_hmin on the tangent's first-order length in (log p, λ) ($element)" for element in (Float32, widen(Float32))
+    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).min_step == element(1.0e-8)
+    for invalid in (-1, NaN)
+        @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = invalid)
+    end
+    # At λ = 0 each binary player is uniform and its logit moves w dλ, so d log p = ±w dλ / 2 for its two strategies.
+    norm = GameTracing.GambitTangentNorm((1:1, 2:2))
+    @test norm(element[3, -1, 0], element[0, 0, 2]) ≈ 2 * sqrt(1 + (9 + 1) / 2)
+    # At λ = log 3 a gap of 1 gives p = (3/4, 1/4): dz = λ dw moves the two log probabilities by λ/4 and -3λ/4.
+    @test GameTracing.GambitTangentNorm((1:1,))(element[1, log(3)], element[1, 0]) ≈ log(element(3)) * sqrt(element(10)) / 4
+    # A floor past the opening step stops the trace before its first point.
+    gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
+    floored = unwrap_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = 1000)))
+    @test (floored.cause, floored.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.BelowMinStep), 0)
+    @test floored.engine.failure == PathFollowing.StepFailure.ShortStep{element}(PathFollowing.NoRefusal, 0)
+end
+
 @testset "PathFollowing's measure is Gambit's norm past each strategy's rounding ($element)" for element in (Float32, widen(Float32))
     distance = CorrectorDistance{element}()
     measure = GameTracing.corrector_measure(distance, (1:1, 2:2))

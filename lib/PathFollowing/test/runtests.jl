@@ -1060,6 +1060,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # The budget has no default; one the trace does not spend lets it land.
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
         @test_throws MethodError land!!(tracer, bound)
+        @test_throws ArgumentError land!!(tracer, bound, -1)
+        @test_throws ArgumentError land!!(tracer, Bound(1, one(E)), -1)
         tracer, landed = land!!(tracer, bound, 1000)
         @test unwrap(landed)[2] == bound.value && tracer.steps > 2
     end

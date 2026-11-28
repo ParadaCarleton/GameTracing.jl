@@ -4,7 +4,7 @@
 Step `tracer` toward `bound` (`step!!`) until its point lies on it. Return the advanced tracer and a copy of the landed
 point, or the `StepFailure` that ends the trace: a failed step's, or `TooManySteps` once the tracer has taken
 `max_steps` accepted steps since `init`. The budget has no default: a closed curve that never meets the bound would
-step around it forever. A point on the bound lands at once. Use only the returned tracer. A tracer in group memory takes its
+step around it forever. A negative budget throws an `ArgumentError`. A point on the bound lands at once. Use only the returned tracer. A tracer in group memory takes its
 `GroupMemory` first, and its copy takes entries from that memory.
 """
 function land!!(
@@ -14,6 +14,7 @@ function land!!(
         max_steps::Integer,
     )::Tuple{T, Result{viewed_type(M, V), StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
     check_memory(memory, tracer)
+    checked_limit(:max_steps, max_steps)
     while !on_bound(bound, stored_view(memory, tracer.point))
         limit_reached(max_steps, tracer.steps) && return tracer, Err(StepFailure.TooManySteps{E}())
         tracer, stepped = step!!(memory, tracer, bound)

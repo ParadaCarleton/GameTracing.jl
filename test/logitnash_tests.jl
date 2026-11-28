@@ -46,7 +46,7 @@ end
 
 """PathFollowing's default settings in Float32 and Float64, by name: the engine every trace test runs beside BifurcationKit."""
 function path_settings()::Vector{Pair{String, EngineSettings}}
-    return ["PathFollowing Float32" => PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET), "PathFollowing Float64" => PathFollowingSettings{widen(Float32)}()]
+    return ["PathFollowing Float32" => PathFollowingSettings{Float32}(; max_steps = STEP_BUDGET), "PathFollowing Float64" => PathFollowingSettings{widen(Float32)}(; max_steps = STEP_BUDGET)]
 end
 
 """BifurcationKit's default settings in Float32 and PathFollowing's (`path_settings`), by name."""
@@ -282,7 +282,7 @@ function pitchfork_settings(payoffs::Tuple, scale::Real, precision::Real, settin
     target = logitnash_equilibrium(payoffs, precision).precision
     result = traced_result(payoffs, target, settings)
     stalled = is_error(result) && known_float32_stall(unwrap_error(result), payoffs, scale, settings, target)
-    return stalled ? BifurcationKitSettings{widen(Float32)}() : settings
+    return stalled ? BifurcationKitSettings{widen(Float32)}(; max_steps = STEP_BUDGET) : settings
 end
 
 @testset "a pitchfork unfolded by a payoff perturbation: the trace turns with the principal branch ($engine)" for (engine, settings) in default_settings()
@@ -308,7 +308,7 @@ end
 @testset "unfolded pitchforks where BifurcationKit's Float32 trace stalled: Float64 cross-checks them, the fallback only at 1e-4" begin
     float32 = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)
     for payoffs in FLOAT32_STALLED_PITCHFORKS
-        cross_checked!(payoffs, 4, BifurcationKitSettings{widen(Float32)}())
+        cross_checked!(payoffs, 4, BifurcationKitSettings{widen(Float32)}(; max_steps = STEP_BUDGET))
         # On a CPU whose Float32 trace reaches the target, neither scale falls back.
         stalled = is_error(traced_result(payoffs, logitnash_equilibrium(payoffs, 4).precision, float32))
         @test (pitchfork_settings(payoffs, inv(float(10^4)), 4, float32) isa BifurcationKitSettings{widen(Float32)}) == stalled
@@ -466,7 +466,7 @@ end
     oracle = gambit_branch(UNFOLDED_PITCHFORK_GAME, precision)
     @test agreeing(reference.first_choices, oracle.first_choices)
     # At Gambit's precision the trace keeps the 1e-4 rule: its accepted corrections all lie within it.
-    double_settings = BifurcationKitSettings{typeof(float(1))}()
+    double_settings = BifurcationKitSettings{typeof(float(1))}(; max_steps = STEP_BUDGET)
     # A failed double trace throws here, an error of this testset.
     doubled = unwrap(traced_result(UNFOLDED_PITCHFORK_GAME, precision * float(1), double_settings))
     double_logits = doubled.logits

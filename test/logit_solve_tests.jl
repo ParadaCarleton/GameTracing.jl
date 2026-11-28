@@ -84,7 +84,7 @@ Whether a branch point settles as its engine's corrector settles points, by a Ne
 (`branch_step`): BifurcationKit's in logits, PathFollowing's in Gambit's norm (`CorrectorDistance`).
 """
 settled_point(gains::NormalFormGains, profile::LogitQREProfile, ::BifurcationKitSettings)::Bool =
-    settled_branch_logits(gains, profile.logits, profile.lam, BifurcationKitSettings{eltype(profile.logits)}())
+    settled_branch_logits(gains, profile.logits, profile.lam, BifurcationKitSettings{eltype(profile.logits)}(; max_steps = STEP_BUDGET))
 settled_point(gains::NormalFormGains, profile::LogitQREProfile, settings::PathFollowingSettings)::Bool =
     settled_strategies(gains, profile.logits, profile.lam, settings.distance)
 
@@ -111,7 +111,7 @@ end
 
 """`settings`' engine at its double-precision defaults."""
 widened_settings(::BifurcationKitSettings)::EngineSettings = GameTracing.gambit_settings(widen(Float32), GameTracing.GAMBIT_MAX_ACCEL; max_steps = STEP_BUDGET)
-widened_settings(::PathFollowingSettings)::EngineSettings = PathFollowingSettings{widen(Float32)}()
+widened_settings(::PathFollowingSettings)::EngineSettings = PathFollowingSettings{widen(Float32)}(; max_steps = STEP_BUDGET)
 
 """
 The settings that check `payoffs`: `settings`' engine in double precision where its Float32 branch ends in a declared
@@ -500,7 +500,9 @@ end
     @test moved.cause == TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
     @test 0 < moved.stop.precision < precision
     ended = unwrap_error(logit_solve(gains; settings = unbounded))
-    @test ended.cause == TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep)
+    # Float32 sticks at its resolution; Float64's steps resolve 2^29 times finer, and it spends the step budget first.
+    stuck, spent = TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep), TraceCause.NoConvergence{element}(GameTracing.MaxSteps)
+    @test ended.cause == (element == Float32 ? stuck : spent)
 end
 
 @testset "the solvers return the trace's failure when it runs out of steps" begin

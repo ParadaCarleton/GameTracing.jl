@@ -25,7 +25,7 @@ gamut_rounding_stop(::TraceFailure)::Bool = false
         for element in (Float32, widen(Float32)), engine in (BifurcationKitSettings, PathFollowingSettings)
             @testset "$file $engine $element" begin
                 gains = NormalFormGains(map(table -> element.(table), payoffs))
-                result = logit_solve(gains; settings = engine{element}())
+                result = logit_solve(gains; settings = engine{element}(; max_steps = STEP_BUDGET))
                 if !is_error(result)
                     bound = GameTracing.default_maxregret(element) * GameTracing.payoff_range(gains)
                     @test GameTracing.max_regret(gains, unwrap(result).logits) <= bound

@@ -325,7 +325,7 @@ end
 
 """
 The `TraceCause` of a trace that PathFollowing's `failure` ended: `TooManySteps` and `TooManyRefusals` spent their
-opt-in budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` step stuck it, and a start that is not finite or has no
+budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` step stuck it, and a start that is not finite or has no
 tangent fails `AtStart`.
 """
 function path_cause(failure::PathFollowing.StepFailure.Type{E})::TraceCause.Type{E} where {E <: Real}

@@ -376,7 +376,7 @@ function finalised(
         point.step,
         (; branch);
         state = (; ds = one(point.param) / 10),
-        iter = (; alg = GameTracing.palc_algorithm(BifurcationKitSettings{typeof(point.param)}(), flat, width)),
+        iter = (; alg = GameTracing.palc_algorithm(BifurcationKitSettings{typeof(point.param)}(; max_steps = STEP_BUDGET), flat, width)),
     )
 end
 

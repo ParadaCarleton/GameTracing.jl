@@ -11,8 +11,8 @@ PathFollowing step's `max_refusals` (`MaxRefusals`), which defaults to `nothing`
 @enum StopLimit MaxSteps MaxRefusals
 
 """
-Why a trace stuck short of its target: a predictor below the float type's resolution (`UnresolvedStep`), a
-BifurcationKit point equal to the last (`UnmovedPoint`), a BifurcationKit start that would not correct
+Why a trace stuck short of its target: a predictor below the float type's resolution (`UnresolvedStep`), an
+accepted point that did not move from the last (`UnmovedPoint`), a BifurcationKit start that would not correct
 (`UncorrectedStart`), or a `keep_going` or a refusal that stopped it (`StoppedShort`).
 """
 @enum StuckReason UnresolvedStep UnmovedPoint UncorrectedStart StoppedShort

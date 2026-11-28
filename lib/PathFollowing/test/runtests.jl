@@ -616,6 +616,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test tracer.step_length == nextfloat(zero(E))
     end
 
+    @testset "a corrected point that rounds back to the point fails Unmoved" begin
+        # The predictor moves y by a quarter but cannot move x = 2^60; y's tiny weight lets the corrector put y back.
+        problem = CurveProblem(ShiftedLine(E(2)^60, one(E)), E[2^60, 1], E[1, 1])
+        tracer, outcome = step!!(unwrap(init(problem, algorithm(E; metric = FixedWeights(E[1, 1.0e-30])); first_step = E(1) / 4)))
+        @test unwrap_error(outcome) == StepFailure.Unmoved{E}(0)
+        @test tracer.point == problem.start && tracer.steps == 0
+    end
+
     @testset "a bounded step over a fold's top stops at the first crossing" begin
         # From (3/5, 4/5) a step of 4/5 passes y's maximum at (0, 1) to (-7/25, 24/25), so it meets y = 9/10 twice.
         tracer = untargeted(Circle(one(E)), E[3, 4] ./ 5, E[-1, 0]; first_step = E(4) / 5)

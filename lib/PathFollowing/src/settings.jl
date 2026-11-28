@@ -234,7 +234,8 @@ Pseudo-arclength continuation with an Euler predictor along the bordered tangent
   static start, or `GroupLU()` for a start in a workgroup's memory.
 - `accept(start, predicted, corrected)`: whether to keep a converged point; `false` refuses the step.
 - `min_step_ulps`: a predictor that moves no coordinate by more than this many ulps of its size ends the trace
-  as `Unresolved`; smaller steps cannot add a point. The check judges the step before a `Bound` cuts it.
+  as `Unresolved`; smaller steps cannot add a point. The check judges the step before a `Bound` cuts it. A corrected
+  point that moves no coordinate past it ends the trace as `Unmoved`, unless the step lands on the `Bound`.
 - `max_refusals`: refusals in one step before the trace ends as `TooManyRefusals`, or `nothing` for no limit. Each
   refusal shrinks the step (`StepControl`'s `shrink`), and a retry that rounds back to its length fails `Unresolved`,
   so a step ends at the float type's resolution without a limit.

@@ -102,7 +102,7 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
   `nothing` (the default) for no limit. Each refusal shrinks the step, so a step that never converges fails
   `TraceStuck` (`UnresolvedStep`) at the float type's resolution.
 - `min_step_ulps`: a predictor that moves no coordinate more than this many ulps fails the trace as `TraceStuck`
-  (`UnresolvedStep`).
+  (`UnresolvedStep`), and a corrected point that moves none more fails it as `TraceStuck` (`UnmovedPoint`).
 - `linear_solver`: the LinearSolve.jl algorithm for the bordered systems.
 - `endpoint_tolerance`, `endpoint_ulps`: `trace_endpoint`'s last Newton correction at the target must move the profile
   no more than `endpoint_tolerance` in Gambit's norm, past `endpoint_ulps` ulps of each strategy's rounding scale
@@ -325,12 +325,13 @@ end
 
 """
 The `TraceCause` of a trace that PathFollowing's `failure` ended: `TooManySteps` and `TooManyRefusals` spent their
-budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` step stuck it, and a start that is not finite or has no
-tangent fails `AtStart`.
+budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` step or an `Unmoved` point stuck it, and a start that is not
+finite or has no tangent fails `AtStart`.
 """
 function path_cause(failure::PathFollowing.StepFailure.Type{E})::TraceCause.Type{E} where {E <: Real}
     isa_variant(failure, PathFollowing.StepFailure.TooManySteps) && return TraceCause.NoConvergence{E}(MaxSteps)
     isa_variant(failure, PathFollowing.StepFailure.Unresolved) && return TraceCause.TraceStuck{E}(UnresolvedStep)
+    isa_variant(failure, PathFollowing.StepFailure.Unmoved) && return TraceCause.TraceStuck{E}(UnmovedPoint)
     isa_variant(failure, PathFollowing.StepFailure.TooManyRefusals) && return TraceCause.NoConvergence{E}(MaxRefusals)
     isa_variant(failure, PathFollowing.StepFailure.NotFiniteStart) && return TraceCause.NotFinite{E}(AtStart)
     isa_variant(failure, PathFollowing.StepFailure.SingularStart) || throw(ArgumentError(lazy"no trace cause for $failure"))
@@ -369,8 +370,8 @@ end
 """
 `tracer` advanced by one accepted step that stops at precision `precision` (PathFollowing's `step!!` toward a `Bound`),
 and the step (PathFollowing's `AcceptedStep`), or the `TraceFailure` that ends the trace: `NoConvergence` once it has
-taken a set `max_steps` (as PathFollowing's `TooManySteps`), else the `path_cause` of PathFollowing's `Unresolved` or
-`TooManyRefusals`. `context` rides on the failure. Use only the returned tracer.
+taken a set `max_steps` (as PathFollowing's `TooManySteps`), else the `path_cause` of PathFollowing's `Unresolved`,
+`Unmoved` or `TooManyRefusals`. `context` rides on the failure. Use only the returned tracer.
 """
 function path_step!!(
         tracer::T,
@@ -503,8 +504,8 @@ end
 to a nonzero target: one trace whose steps stop there (`stepped_landing!!`), with `callbacks = (; keep_going,
 accept_corrected, redraw)`. `accept_corrected` sees converged points only (`converged` is `true`), and its `false`
 refuses the point, which shrinks the step (`PositivePrecision`). A stop short of the target fails `TraceStuck` for
-PathFollowing's `Unresolved`, `NoConvergence` for a spent budget, and a start PathFollowing refuses fails `NotFinite` or `Singular`
-(`path_cause`); the engine record holds PathFollowing's `StepFailure`. The endpoint passes `verified_landing`.
+PathFollowing's `Unresolved` or `Unmoved`, `NoConvergence` for a spent budget, and a start PathFollowing refuses fails
+`NotFinite` or `Singular` (`path_cause`); the engine record holds PathFollowing's `StepFailure`. The endpoint passes `verified_landing`.
 """
 function engine_endpoint(
         game::LogitGame,

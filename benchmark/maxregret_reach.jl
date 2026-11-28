@@ -38,7 +38,7 @@ end
 
 function main(count::Integer)::Nothing
     @printf("element engine game cause precision regret_share maxregret\n")
-    for element in (Float32, WIDE), (engine, settings) in (("bk", BifurcationKitSettings{element}()), ("pf", PathFollowingSettings{element}()))
+    for element in (Float32, WIDE), (engine, settings) in (("bk", BifurcationKitSettings{element}(; max_steps = STEP_BUDGET)), ("pf", PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
         needed, failures = zero(WIDE), 0
         for (name, payoffs) in reach_games(Xoshiro(20261120), count)
             row = reach(payoffs, settings)

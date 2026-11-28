@@ -108,8 +108,8 @@ end
 
 @testset "a projection in the summed norm lands on the branch" begin
     game = LogitGame(GAME, TARGET_PRECISION)
-    traced = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}()))
-    settings = BifurcationKitSettings{Float32}(step_metric = TraceGeometry{Float32}(distance = SummedDistance))
+    traced = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET)))
+    settings = BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, step_metric = TraceGeometry{Float32}(distance = SummedDistance))
     projected = branch_projection(game, traced.logits .+ 1.0f-2, TARGET_PRECISION, settings)
     @test residual_norm(GAME, projected.logits, projected.precision) < 1.0f-3
 end

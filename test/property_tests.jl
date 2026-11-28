@@ -24,9 +24,9 @@ end
         pass = contracting_game(rng, width, precision)
         reference = picard_equilibrium(pass, width, precision, 400)
         for settings in (
-                BifurcationKitSettings{Float32}(),
-                BifurcationKitSettings{Float32}(tangent = BifurcationKit.Secant()),
-                BifurcationKitSettings{Float32}(bordered_solver = BorderingSolve, orientation_check = false),
+                BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET),
+                BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, tangent = BifurcationKit.Secant()),
+                BifurcationKitSettings{Float32}(max_steps = STEP_BUDGET, bordered_solver = BorderingSolve, orientation_check = false),
             )
             traced = trace_endpoint(LogitGame(pass, precision), width, settings)
             @test !is_error(traced)

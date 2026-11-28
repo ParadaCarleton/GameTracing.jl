@@ -4,7 +4,7 @@ using Random: RandomDevice, Xoshiro
 using Test: collect_test_logs
 
 # Steps of at most 0.05 put each swap point within 0.05 of the precision its fixture was built at.
-const REDRAW_SETTINGS = BifurcationKitSettings{Float32}(; max_step = 0.05f0)
+const REDRAW_SETTINGS = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET, max_step = 0.05f0)
 
 """The trace of `swap` that redraws its game from `before` to `after` at `swap.swap_precision`."""
 function swapped_trace(swap::MapSwap)::TraceResult{Float32}
@@ -126,7 +126,7 @@ end
     @test !shift_passes(FAR_SWAP)
     @test !shift_passes(FOLD_SWAP)
     @test !shift_passes(PITCHFORK_SWAP)
-    off = BifurcationKitSettings{Float32}(; corrector = GameTracing.CorrectorSettings{Float32}(; reach = nothing))
+    off = BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET, corrector = GameTracing.CorrectorSettings{Float32}(; reach = nothing))
     @test GameTracing.RootShift(Float32[1, 1], Float32[0.1f0, 0.1f0], Float32[0, 1], off.corrector, (1:1,))(LogitGame(FAR_SWAP.after, 1.0f0)).within
 end
 
@@ -321,7 +321,7 @@ end
 @testset "a redraw at the last step the budget allows fails NoConvergence there, with no segment after it" begin
     game = LogitGame(GAME, TARGET_PRECISION)
     # One step short of the steps the trace takes to reach the target.
-    needed = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(); redraw = EveryPointCopy(game))).steps
+    needed = unwrap(trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = STEP_BUDGET); redraw = EveryPointCopy(game))).steps
     @test needed >= 2
     result = trace_endpoint(game, WIDTH, BifurcationKitSettings{Float32}(; max_steps = needed - 1); redraw = EveryPointCopy(game))
     @test is_error(result)
@@ -365,7 +365,7 @@ end
     counted(payoffs::Tuple)::LogitGame = LogitGame(CountingPass(NormalFormGains(payoffs), builds), element(2))
     stag_hunt = (element[8 0; 7 5], element[8 7; 0 5])
     nudged = (stag_hunt[1] .+ element[0 0; 1 0] ./ 20, stag_hunt[2])
-    settings = BifurcationKitSettings{element}()
+    settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET)
     @test unwrap(trace_endpoint(counted(stag_hunt), 2, settings)) isa Traced
     @test builds[] == 1
     builds[] = 0

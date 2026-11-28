@@ -4,6 +4,12 @@ using PathFollowing: PathFollowing
 using Random: AbstractRNG, RandomDevice, Xoshiro
 using StaticArrays: SArray
 
+"""
+The step budget of a test or benchmark trace that sets none of its own. A trace that spends it fails `NoConvergence`
+(`MaxSteps`), so a test that needs more fails loud.
+"""
+const STEP_BUDGET = 100_000
+
 """A generator on a fresh seed, logged so a failing draw can be replayed with `Xoshiro(seed)`."""
 function fresh_rng()::Xoshiro
     seed = rand(RandomDevice(), UInt)
@@ -785,7 +791,7 @@ end
 
 """PathFollowing settings in `element` with the static solver a batch needs, and `options`."""
 function batch_settings(element::Type{<:Real}; options...)::PathFollowingSettings
-    return PathFollowingSettings{element}(; linear_solver = PathFollowing.StaticLU(), options...)
+    return PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = PathFollowing.StaticLU(), options...)
 end
 
 """PathFollowing's `Tracer` of `gains` at its flat start under `settings`, as `logit_solve` starts it (`path_init`)."""

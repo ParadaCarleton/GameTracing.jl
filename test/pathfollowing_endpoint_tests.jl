@@ -27,7 +27,7 @@ function endpoint_cases(element::Type{<:Real})::Vector{NamedTuple}
 end
 
 @testset "both engines' trace_endpoint land on one root of every test pass, within their correctors' settle bounds ($element)" for element in (Float32, widen(Float32))
-    bifurcation_kit, path_following = BifurcationKitSettings{element}(), PathFollowingSettings{element}()
+    bifurcation_kit, path_following = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET), PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     for (; name, pass, width, target) in endpoint_cases(element)
         reference, traced = (trace_endpoint(LogitGame(pass, target), width, settings) for settings in (bifurcation_kit, path_following))
         @test !is_error(reference) && !is_error(traced)
@@ -46,7 +46,7 @@ end
 @testset "a PathFollowing trace builds its game's pass work once ($element)" for element in (Float32, widen(Float32))
     builds = Ref(0)
     stag_hunt = CountingPass(NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.stag_hunt)), builds)
-    @test unwrap(trace_endpoint(LogitGame(stag_hunt, element(2)), 2, PathFollowingSettings{element}())) isa Traced
+    @test unwrap(trace_endpoint(LogitGame(stag_hunt, element(2)), 2, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))) isa Traced
     @test builds[] == 1
 end
 
@@ -114,7 +114,7 @@ end
 @testset "PathFollowing's trace_endpoint runs keep_going and accept_corrected at each point ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     target = element(2)
-    settings = PathFollowingSettings{element}()
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     # Every accepted point, the endpoint included, rising to it; a `false` at the endpoint lands.
     stop = RecordedStop(target, element[])
     traced = unwrap(trace_endpoint(LogitGame(linear, target), 2, settings; keep_going = stop))
@@ -134,7 +134,7 @@ end
 
 @testset "PathFollowing's trace_endpoint throws on a redraw; NoRedraw passes ($element)" for element in (Float32, widen(Float32))
     game = LogitGame(LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4]), element(2))
-    settings = PathFollowingSettings{element}()
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     @test_throws r"BifurcationKitSettings to redraw" trace_endpoint(game, 2, settings; redraw = SwapAt(game, one(element)))
     @test !is_error(trace_endpoint(game, 2, settings; redraw = GameTracing.NoRedraw()))
 end
@@ -158,11 +158,11 @@ GameTracing.logit_ranges(::MisrangedGains)::Tuple{UnitRange{Int}} = (1:1,)
 
 @testset "a pass without logit_ranges cannot trace on PathFollowing, as every corrector measure reads them ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
-    plain = PathFollowingSettings{element}(; step_metric = TraceGeometry{element}(; distance = SummedDistance))
+    plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(; distance = SummedDistance))
     @test_throws MethodError trace_endpoint(LogitGame(RangelessGains(linear), element(2)), 2, plain)
     # The default Fisher metric reads the ranges too, and the corrector checks that they tile the logits.
-    @test_throws MethodError trace_endpoint(LogitGame(RangelessGains(linear), element(2)), 2, PathFollowingSettings{element}())
-    @test_throws r"do not tile" trace_endpoint(LogitGame(MisrangedGains(linear), element(2)), 2, PathFollowingSettings{element}())
+    @test_throws MethodError trace_endpoint(LogitGame(RangelessGains(linear), element(2)), 2, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
+    @test_throws r"do not tile" trace_endpoint(LogitGame(MisrangedGains(linear), element(2)), 2, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
 end
 
 """PathFollowing's endpoint check (`verified_landing`) of `game` at the point `[gaps; target]`, from a started tracer."""
@@ -174,7 +174,7 @@ function landed_at(game::LogitGame, gaps::AbstractVector{E}, settings::PathFollo
 end
 
 @testset "the PathFollowing endpoint passes one more pinned Newton correction, or the trace fails ($element)" for element in (Float32, widen(Float32))
-    settings = PathFollowingSettings{element}()
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     tolerance = settings.distance.tolerance
     # Under its onset the noise is off: the gain is `level`, the root `w = level`, and `δ / λ` off it a correction `δ`.
     # At logit 1/2 the profile moves about 0.72 δ in Gambit's norm, so δ = tolerance settles and δ = 4 tolerance does not.
@@ -197,7 +197,7 @@ end
     @test isapprox(far.cause.stall.correction, 10; rtol = 4 * eps(element))
     # A loose endpoint passes it only beside a loose settle test in Gambit's norm.
     loose_distance = CorrectorDistance{element}(; tolerance = 20, target_correction = nothing)
-    loose = PathFollowingSettings{element}(; distance = loose_distance, endpoint_tolerance = 20, split_check = nothing)
+    loose = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, distance = loose_distance, endpoint_tolerance = 20, split_check = nothing)
     @test (loose.endpoint_tolerance, loose.endpoint_ulps) == (element(20), 16)
     @test isapprox(unwrap(landed_at(saturated, element[9], loose)).logit_accuracy, 10; rtol = 4 * eps(element))
     # `G = logistic(z) + b` has Jacobian `1 - λ/4` at `w = 0`, singular at λ = 4. With `b = -1/2`, `w = 0` is an exact
@@ -221,7 +221,7 @@ end
     progress(gap::Real) = GameTracing.TraceProgress(element[gap], element(2), 3, zero(element), element(2), zeros(element, 1), one(element), false)
     outcome = (; unresolved = false, step_length = one(element), accepted_step = one(element), logit_accuracy = zero(element), exception = nothing)
     work = GameTracing.pass_workspace(constant, zeros(element, 1))
-    corrector = BifurcationKitSettings{element}().corrector
+    corrector = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET).corrector
     late_nan = LogitGame(NaNSlopePass(constant, 1), element(2))
     failure = unwrap_error(GameTracing.verified_endpoint(progress(1 // 4), outcome, late_nan, work, corrector, (; label = :bk)))
     @test (failure.cause, failure.stop.steps, failure.context.label) == (TraceCause.NotFinite{element}(GameTracing.AtEndpoint), 3, :bk)

@@ -38,7 +38,7 @@ function outcome(game::LogitGame, width::Integer, settings::GameTracing.EngineSe
 end
 
 function main(games::Integer, target::ELEMENT, seconds::Real)::Nothing
-    engines = (; bifurcation_kit = BifurcationKitSettings{ELEMENT}(), path_following = PathFollowingSettings{ELEMENT}())
+    engines = (; bifurcation_kit = BifurcationKitSettings{ELEMENT}(; max_steps = STEP_BUDGET), path_following = PathFollowingSettings{ELEMENT}(; max_steps = STEP_BUDGET))
     @printf("players pass game bk_ms pf_ms ratio bk_steps pf_steps bk_cause pf_cause logit_gap\n")
     for players in PLAYERS
         rng = Xoshiro(1000 + players)
@@ -79,7 +79,7 @@ function strategy_error(traced::NamedTuple, first_choices::AbstractVector)::WIDE
 end
 
 function branches(games::Integer, target::ELEMENT)::Nothing
-    engines = (; bifurcation_kit = BifurcationKitSettings{ELEMENT}(), path_following = PathFollowingSettings{ELEMENT}())
+    engines = (; bifurcation_kit = BifurcationKitSettings{ELEMENT}(; max_steps = STEP_BUDGET), path_following = PathFollowingSettings{ELEMENT}(; max_steps = STEP_BUDGET))
     @printf("players game reached bk_error pf_error bk_cause pf_cause crossings\n")
     for players in PLAYERS
         rng = Xoshiro(2000 + players)

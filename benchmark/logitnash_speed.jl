@@ -3,7 +3,8 @@
 # Usage: julia --project=benchmark benchmark/logitnash_speed.jl rows.csv [seeds per size] [seconds per timing]
 # Prints a row per run as it finishes and rewrites rows.csv after each game, then prints a summary per size.
 # Run it under `timeout`: a killed run keeps every finished game in rows.csv.
-using GameTracing: GAMBIT_MAX_ACCEL, NormalFormGains, PathFollowingSettings, gambit_settings, logit_solve, logit_solve_branch
+using GameTracing
+using GameTracing: GAMBIT_MAX_ACCEL, gambit_settings
 using ErrorTypes: is_error, unwrap, unwrap_error
 using LogitNash: LogitNash
 using Moshi.Data: variant_name

@@ -120,12 +120,13 @@ end
     traced = unwrap(trace_endpoint(LogitGame(linear, target), 2, settings; keep_going = stop))
     @test length(stop.precisions) == traced.steps
     @test issorted(stop.precisions) && last(stop.precisions) == target && first(stop.precisions) > 0
-    # Only converged points reach `accept_corrected`, and a refusal past a level shrinks the step to Gambit's minimum.
+    # Only converged points reach `accept_corrected`, and a refusal past a level shrinks the step. Float32 reaches its
+    # resolution first, near 1e-6 at λ = 1/2; Float64 reaches Gambit's minimum.
     refusal = RecordedRefusal(target / 4, Bool[])
     refused = unwrap_error(trace_endpoint(LogitGame(linear, target), 2, settings; accept_corrected = refusal))
     @test all(refusal.flags) && !isempty(refusal.flags)
     @test refused.engine.failure.last_refusal == PathFollowing.AcceptRefused
-    @test refused.cause == TraceCause.TraceStuck{element}(GameTracing.BelowMinStep)
+    @test refused.cause == TraceCause.TraceStuck{element}(element == Float32 ? GameTracing.UnresolvedStep : GameTracing.BelowMinStep)
     # A non-finite Jacobian at a finite start fails there as `NotFinite`; BifurcationKit's fails `Singular` or `TraceStuck`.
     nan_slope = unwrap_error(trace_endpoint(LogitGame(NaNSlopePass(linear, 0), target), 2, settings; context = (; label = :slope)))
     @test (nan_slope.cause, nan_slope.context.label) == (TraceCause.NotFinite{element}(GameTracing.AtStart), :slope)

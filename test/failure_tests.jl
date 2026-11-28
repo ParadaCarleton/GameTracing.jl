@@ -82,6 +82,7 @@ end
         copy(point),
         0.0f0,
         ((1:1), (2:2)),
+        0.0f0,
     )
     GameTracing.restate!(check; settled_here = true)
     @test !check((; x = point .+ eps.(point), z0 = (; u = point), step = 0, residual = 0.0f0); fromNewton = false)
@@ -113,7 +114,7 @@ end
 @testset "a reach failure that halves to an unresolved step exhausts the precision at the failed iterate and its step ($element)" for element in (Float32, widen(Float32))
     start, predicted, far = element[1, -2, 1 // 2], element[1, -2, 3 // 4], element[3, -2, 3 // 4]
     check = GameTracing.CorrectorReach(
-        GameTracing.AcceptAll(), CorrectorSettings{element}(), TraceGeometry{element}(), element(TARGET_PRECISION), start, predicted, one(element), ((1:1), (2:2)),
+        GameTracing.AcceptAll(), CorrectorSettings{element}(), TraceGeometry{element}(), element(TARGET_PRECISION), start, predicted, one(element), ((1:1), (2:2)), zero(element),
     )
     payload = (; p = element(3 // 4), ds = element(1 // 4), residual = zero(element))
     @test check((; payload..., x = predicted, z0 = (; u = start), step = 0); fromNewton = false)
@@ -155,7 +156,7 @@ end
 
 """How a BifurcationKit trace in `E` ended: `unresolved` or not, with the caught `exception`, or `nothing`."""
 function stopped_outcome(::Type{E}, unresolved::Bool, exception::Any)::NamedTuple where {E <: Real}
-    return (; step_length = E(1 // 10), accepted_step = E(1 // 5), exhausted = nothing, logit_accuracy = E(1 // 1000), unresolved, exception)
+    return (; step_length = E(1 // 10), accepted_step = E(1 // 5), exhausted = nothing, logit_accuracy = E(1 // 1000), unresolved, below_min_step = false, exception)
 end
 
 @testset "stop_cause gives each way a BifurcationKit trace stops its cause ($element)" for element in (Float32, widen(Float32))
@@ -164,6 +165,7 @@ end
         (moving, stopped_outcome(element, false, "Stopping continuation."), TraceCause.TraceStuck{element}(GameTracing.UncorrectedStart)),
         (moving, stopped_outcome(element, false, SingularException(2)), TraceCause.Singular{element}(GameTracing.MidTrace)),
         (moving, stopped_outcome(element, true, nothing), TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep)),
+        (moving, merge(stopped_outcome(element, false, nothing), (; below_min_step = true)), TraceCause.TraceStuck{element}(GameTracing.BelowMinStep)),
         (unmoved, stopped_outcome(element, false, nothing), TraceCause.TraceStuck{element}(GameTracing.UnmovedPoint)),
         (spent, stopped_outcome(element, false, nothing), TraceCause.NoConvergence{element}(GameTracing.MaxSteps)),
         (moving, stopped_outcome(element, false, nothing), TraceCause.TraceStuck{element}(GameTracing.StoppedShort)),
@@ -251,6 +253,7 @@ end
         zeros(Float32, 3),
         0.0f0,
         ((1:1), (2:2)),
+        0.0f0,
     )
     @test GameTracing.within_reach(check, ones(Float32, 3))
 end
@@ -267,6 +270,7 @@ end
         predicted,
         1.0f0,
         (1:1,),
+        0.0f0,
     )
     GameTracing.restate!(check; predictor_move = GameTracing.log_probability_change(previous, predicted, check.ranges))
     @test GameTracing.within_reach(check, predicted .+ Float32[1.0f-8, 0])
@@ -298,7 +302,7 @@ end
     )
     result = GameTracing.reached_state(
         progress,
-        (; step_length = 0.0f0, accepted_step = 0.0f0, exhausted = nothing, logit_accuracy = 0.0f0, unresolved = false, exception = "Stopping continuation."),
+        (; step_length = 0.0f0, accepted_step = 0.0f0, exhausted = nothing, logit_accuracy = 0.0f0, unresolved = false, below_min_step = false, exception = "Stopping continuation."),
         LogitGame(GAME, TARGET_PRECISION),
         pass_workspace(GAME, progress.gaps),
         BifurcationKitSettings{Float32}(; max_steps = 10),
@@ -310,7 +314,7 @@ end
 
 """The `guarded_trace` outcome of a segment that ran to its target, its accepted points settled within `accuracy`."""
 function ran_outcome(accuracy::E)::NamedTuple where {E <: Real}
-    return (; step_length = zero(E), accepted_step = zero(E), exhausted = nothing, logit_accuracy = accuracy, unresolved = false, exception = nothing)
+    return (; step_length = zero(E), accepted_step = zero(E), exhausted = nothing, logit_accuracy = accuracy, unresolved = false, below_min_step = false, exception = nothing)
 end
 
 """`reached_state` of a trace of `game` to `gaps` on its target, its accepted points settled within `accuracy`."""
@@ -419,7 +423,7 @@ end
     @test !progress.unmoved
     @test (progress.steps, progress.precision_max) == (1, moved.param)
     @test progress.gaps == moved.gaps && progress.precision == moved.param
-    outcome = (; step_length = 0.0f0, accepted_step = 0.0f0, exhausted = nothing, logit_accuracy = 0.0f0, unresolved = false, exception = nothing)
+    outcome = (; step_length = 0.0f0, accepted_step = 0.0f0, exhausted = nothing, logit_accuracy = 0.0f0, unresolved = false, below_min_step = false, exception = nothing)
     settings = BifurcationKitSettings{Float32}(; max_steps = 2)
     @test unwrap_error(
         GameTracing.reached_state(

@@ -95,10 +95,15 @@ end
         @test 0 < precision < target && steps > 0 && step_length > 0
         @test logits ≈ precision .* gaps
         @test residual_norm(linear, logits, precision) < 1.0f-4
-        # Refusing every corrector past a level stops the trace there.
-        refused = unwrap_error(trace_endpoint(LogitGame(linear, target), 2, settings; accept_corrected = RecordedRefusal(target / 4, Bool[])))
-        @test failed_as(refused, TraceCause.TraceStuck)
+        # Refusing every corrector past a level stops the trace there. Float32 reaches its resolution first; Float64
+        # reaches Gambit's minimum step, and without it halves on to its resolution through more refusals.
+        refusal, unfloored = RecordedRefusal(target / 4, Bool[]), RecordedRefusal(target / 4, Bool[])
+        refused = unwrap_error(trace_endpoint(LogitGame(linear, target), 2, settings; accept_corrected = refusal))
+        @test refused.cause == TraceCause.TraceStuck{element}(element == Float32 ? GameTracing.UnresolvedStep : GameTracing.BelowMinStep)
         @test refused.stop.precision <= target / 4
+        resolution = unwrap_error(trace_endpoint(LogitGame(linear, target), 2, engine{element}(; max_steps = STEP_BUDGET, max_step = element(1 // 20), min_step = 0); accept_corrected = unfloored))
+        @test resolution.cause == TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep)
+        @test element == Float32 ? length(refusal.flags) == length(unfloored.flags) : length(refusal.flags) < length(unfloored.flags)
         # A game non-finite past a precision stops short of it; one non-finite at every positive precision, at the start.
         for poison in (one(element), zero(element))
             poisoned = unwrap_error(trace_endpoint(LogitGame(PoisonedPass(linear, poison), target), 2, settings))
@@ -220,7 +225,7 @@ end
     # `G = 1/2` puts the root at `w = 1/2`; the check at `w = 1/4` needs a correction, and so the Jacobian.
     constant = LinearGainPass(zeros(element, 1, 1), element[1 // 2])
     progress(gap::Real) = GameTracing.TraceProgress(element[gap], element(2), 3, zero(element), element(2), zeros(element, 1), one(element), false)
-    outcome = (; unresolved = false, step_length = one(element), accepted_step = one(element), logit_accuracy = zero(element), exception = nothing)
+    outcome = (; unresolved = false, below_min_step = false, step_length = one(element), accepted_step = one(element), logit_accuracy = zero(element), exception = nothing)
     work = GameTracing.pass_workspace(constant, zeros(element, 1))
     corrector = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET).corrector
     late_nan = LogitGame(NaNSlopePass(constant, 1), element(2))

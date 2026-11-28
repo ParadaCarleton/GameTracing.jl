@@ -195,6 +195,7 @@ end
         zeros(Float32, 3),
         zero(Float32),
         ((1:1), (2:2)),
+        zero(Float32),
     )
     # Gaps near 1 at half the far target: logits near 5e5, a pin offset of 4% and 25% of a target.
     point = Float32[1.0f0, -1.0f0, 0.5f0 * FAR_TARGET]
@@ -233,7 +234,7 @@ end
     allowance = relative * large
     @test last(GameTracing.log_probability_corrections(element[large, large, 1], element[large + allowance, large + allowance, 1], two_binary, relative, one(element))) <= tolerance
     # The corrector settles the large logit's rounding at its first correction.
-    check = GameTracing.CorrectorReach(GameTracing.AcceptAll(), settings, TraceGeometry{element}(), one(element), element[large, 0, 1], element[large, 0, 1], one(element), two_binary)
+    check = GameTracing.CorrectorReach(GameTracing.AcceptAll(), settings, TraceGeometry{element}(), one(element), element[large, 0, 1], element[large, 0, 1], one(element), two_binary, zero(element))
     GameTracing.restate!(check; predictor_move = one(element))
     verdicts = [GameTracing.corrected!(check, (; x = element[first, 0, 1], res_f = zeros(element, 3), step), true) for (step, first) in ((0, large), (1, rounded))]
     @test last(verdicts) isa GameTracing.BifurcationKit.NewtonConverged
@@ -275,7 +276,7 @@ end
 """A fresh `CorrectorReach` whose current step's predictor moved the logits `predictor_move`."""
 function fresh_check(predictor_move::E)::GameTracing.CorrectorReach{GameTracing.AcceptAll, E} where {E <: Real}
     check = GameTracing.CorrectorReach(
-        GameTracing.AcceptAll(), CorrectorSettings{E}(), TraceGeometry{E}(), one(E), zeros(E, 3), zeros(E, 3), one(E), ((1:1), (2:2)),
+        GameTracing.AcceptAll(), CorrectorSettings{E}(), TraceGeometry{E}(), one(E), zeros(E, 3), zeros(E, 3), one(E), ((1:1), (2:2)), zero(E),
     )
     GameTracing.restate!(check; predictor_move = predictor_move)
     return check

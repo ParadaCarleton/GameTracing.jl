@@ -416,11 +416,13 @@ end
     @test gap_to_checked((; summed..., orientation_check = nothing, split_check = nothing)) > 1 // 2
 end
 
-@testset "PathFollowing's minimum step is Gambit's c_hmin on the tangent's first-order length in (log p, λ) ($element)" for element in (Float32, widen(Float32))
-    @test PathFollowingSettings{element}(; max_steps = STEP_BUDGET).min_step == element(1 // 100_000_000)
-    # A negative min_step that rounds to -0 in Float32 throws too.
-    for invalid in (-1, NaN32, -1 // big(10)^100)
-        @test_throws ArgumentError PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = invalid)
+@testset "both engines' minimum step is Gambit's c_hmin on the predictor's first-order length in (log p, λ) ($element)" for element in (Float32, widen(Float32))
+    for engine in (BifurcationKitSettings, PathFollowingSettings)
+        @test engine{element}(; max_steps = STEP_BUDGET).min_step == element(1 // 100_000_000)
+        # A negative min_step that rounds to -0 in Float32 throws too.
+        for invalid in (-1, NaN32, -1 // big(10)^100)
+            @test_throws ArgumentError engine{element}(; max_steps = STEP_BUDGET, min_step = invalid)
+        end
     end
     # At λ = 0 each binary player is uniform and its logit moves h w dλ, so d log p = ±h w dλ / 2 for its two strategies.
     gambit_length = GameTracing.GambitStepLength((1:1, 2:2))
@@ -431,11 +433,16 @@ end
     @test GameTracing.GambitStepLength((1:1,))([exp2(element(66)), 0], element[0, 1], one(element)) ≈ sqrt(element(2)) * exp2(element(65))
     # λ dw and w dλ each pass floatmax(Float32) but cancel: the step scales each before it multiplies, so the logit stays.
     @test GameTracing.GambitStepLength((1:1,))(exp2.(element[33, 66]), [exp2(element(63)), -exp2(element(96))], exp2(element(-100))) == exp2(element(-4))
+    # A linear predictor's two ends give its tangent's length.
+    point, tangent = element[3 // 2, -1 // 2, 7 // 10], element[-1 // 3, 2 // 3, 1 // 2]
+    @test gambit_length(point, point .+ tangent ./ 8) ≈ gambit_length(point, tangent, element(1 // 8))
     # A floor past the opening step stops the trace before its first point.
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
     floored = unwrap_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = 1000)))
     @test (floored.cause, floored.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.BelowMinStep), 0)
     @test floored.engine.failure == PathFollowing.StepFailure.ShortStep{element}(PathFollowing.NoRefusal, 0)
+    bifurcation = unwrap_error(logit_solve(gains; settings = BifurcationKitSettings{element}(; max_steps = STEP_BUDGET, min_step = 1000)))
+    @test (bifurcation.cause, bifurcation.stop.steps) == (TraceCause.TraceStuck{element}(GameTracing.BelowMinStep), 0)
 end
 
 @testset "PathFollowing's measure is Gambit's norm past each strategy's rounding ($element)" for element in (Float32, widen(Float32))

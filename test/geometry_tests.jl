@@ -67,6 +67,7 @@ end
             predicted,
             1.0f0,
             ranges,
+            0.0f0,
         )
         GameTracing.restate!(check; predictor_move = GameTracing.log_probability_change(start, predicted, ranges))
         @test GameTracing.closing_accepted(check, predicted)
@@ -83,7 +84,7 @@ end
     quarter, half = element(0.25f0), element(0.5f0)
     start, predicted = zero(element):quarter:half, one(element):(-quarter):half
     check = GameTracing.CorrectorReach(
-        GameTracing.AcceptAll(), CorrectorSettings{element}(), TraceGeometry{element}(), element(TARGET_PRECISION), start, predicted, one(element), ((1:1), (2:2)),
+        GameTracing.AcceptAll(), CorrectorSettings{element}(), TraceGeometry{element}(), element(TARGET_PRECISION), start, predicted, one(element), ((1:1), (2:2)), zero(element),
     )
     @test check.predicted == predicted && check.iterate == start
     first_iterate = (; x = collect(predicted), res_f = zeros(element, 3), p = half, step = 0, residual = zero(element), z0 = (; u = collect(start), p = half))
@@ -97,7 +98,7 @@ end
     closing = (; x = predicted, res_f = zero(predicted), p = 0.5f0, step = 2, residual = 0.0f0, z0 = (; u = previous, p = 0.5f0), closing = true)
     for (settled, recorded) in ((false, 0.0f0), (true, 0.25f0))
         check = GameTracing.CorrectorReach(
-            GameTracing.AcceptAll(), CorrectorSettings{Float32}(), TraceGeometry{Float32}(), TARGET_PRECISION, previous, predicted, 1.0f0, ((1:1), (2:2)),
+            GameTracing.AcceptAll(), CorrectorSettings{Float32}(), TraceGeometry{Float32}(), TARGET_PRECISION, previous, predicted, 1.0f0, ((1:1), (2:2)), 0.0f0,
         )
         GameTracing.restate!(check; predictor_move = GameTracing.log_probability_change(previous, predicted, check.ranges))
         GameTracing.restate!(check; correction = 0.25f0, settled_here = settled)

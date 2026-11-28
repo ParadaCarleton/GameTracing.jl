@@ -125,6 +125,8 @@ points = unwrap.(landing_result.(landings))
   step is refused (`SplitMismatch`). A corrector can converge on another branch that passes its predictor, with every
   step measurement in range; the shorter half steps keep the start's branch. `nothing` switches the check off.
 - `accept`: a test on each converged point.
+- `min_step`: `MinimumStep(measure, length)` ends the trace at a predictor no longer than `length` in the caller's
+  coordinates, as `measure(point, tangent, step_length)` gives it, such as Gambit's minimum step. `nothing` sets none.
 
 ## Failures
 

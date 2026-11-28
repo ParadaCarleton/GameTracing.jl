@@ -136,34 +136,36 @@ function (change::LogProbabilityChange{R, E})(from::AbstractVector{E}, to::Abstr
 end
 
 """
-    GambitTangentNorm(ranges)
+    GambitStepLength(ranges)
 
-The norm of a tangent `[dw; dλ]` at a point `[w; λ]` in Gambit's coordinates `(log p, λ)` (path.cc), to first order:
-`√(Σ (d log pₛ)² + dλ²)` over every strategy of the players of `ranges` (`logit_ranges`), each reference strategy too.
-A logit moves `dz = λ dw + w dλ`, and `d log pₛ = dzₛ - Σₜ pₜ dzₜ` over its player's strategies. The slopes come from
-the tangent, so the norm keeps its relative accuracy at a step far under the point's rounding. `hypot` sums the
-squares, so a slope past the square root of `floatmax` does not overflow. Tuple ranges make it isbits.
+The length of a predictor `h [dw; dλ]` from a point `[w; λ]` in Gambit's coordinates `(log p, λ)` (path.cc), to first
+order: `√(Σ (d log pₛ)² + dλ²)` over every strategy of the players of `ranges` (`logit_ranges`), each reference
+strategy too. A logit moves `dz = λ dw + w dλ`, and `d log pₛ = dzₛ - Σₜ pₜ dzₜ` over its player's strategies. The moves
+come from the tangent, so the length keeps its relative accuracy at a step far under the point's rounding. Each move
+scales by `h` first and `hypot` sums the squares, so only a predictor far past any floor overflows. Tuple ranges make
+it isbits.
 """
-struct GambitTangentNorm{R} <: Function
+struct GambitStepLength{R} <: Function
     ranges::R
 end
 
-function (gambit::GambitTangentNorm{R})(point::AbstractVector{E}, tangent::AbstractVector{E})::E where {R, E <: Real}
-    precision, precision_slope = last(point), last(tangent)
-    norm = abs(precision_slope)
+function (gambit::GambitStepLength{R})(point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E)::E where {R, E <: Real}
+    precision, precision_move = last(point), step_length * last(tangent)
+    logit_move(index::Int)::E = precision * (step_length * tangent[index]) + point[index] * precision_move
+    predictor_length = abs(precision_move)
     for range in gambit.ranges
         normalizer = log_normalizer(point, range)
-        # The reference strategy's logit is zero at every point, so its slope is zero too.
-        mean_slope = zero(E)
+        # The reference strategy's logit is zero at every point, so its move is zero too.
+        mean_move = zero(E)
         for index in range
-            mean_slope += exp(log_probability(point, index, normalizer)) * (precision * tangent[index] + point[index] * precision_slope)
+            mean_move += exp(log_probability(point, index, normalizer)) * logit_move(index)
         end
-        norm = hypot(norm, mean_slope)
+        predictor_length = hypot(predictor_length, mean_move)
         for index in range
-            norm = hypot(norm, precision * tangent[index] + point[index] * precision_slope - mean_slope)
+            predictor_length = hypot(predictor_length, logit_move(index) - mean_move)
         end
     end
-    return norm
+    return predictor_length
 end
 
 """

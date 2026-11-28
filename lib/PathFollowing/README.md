@@ -130,5 +130,5 @@ points = unwrap.(landing_result.(landings))
 
 `init` fails `NotFiniteStart` or `SingularStart`. `step!!` fails `Unresolved` when the predictor falls below the
 float type's resolution or a retry rounds back to the refused step. Each refusal shrinks the step, so a step that
-never converges ends there. `TooManyRefusals` fails a step past a set `max_refusals`, and `TooManySteps` a `land!!`
-past a set step budget; both default to `nothing`, no limit. Each failure names the last `Refusal`.
+never converges ends there. `TooManyRefusals` fails a step past a set `max_refusals`, which defaults to `nothing`,
+no limit. `TooManySteps` fails a `land!!` past its step budget, which has no default. Each failure names the last `Refusal`.

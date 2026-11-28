@@ -189,6 +189,7 @@ function every_step_failure(::Type{E})::Vector{PathFollowing.StepFailure.Type{E}
     return [
         PathFollowing.StepFailure.Unresolved{E}(PathFollowing.TooFast, 2),
         PathFollowing.StepFailure.Unmoved{E}(PathFollowing.TooFast, 1),
+        PathFollowing.StepFailure.ShortStep{E}(PathFollowing.Diverging, 4),
         PathFollowing.StepFailure.TooManyRefusals(PathFollowing.PastBound, E(1 // 8), 3),
         PathFollowing.StepFailure.NotFiniteStart{E}(),
         PathFollowing.StepFailure.SingularStart{E}(),
@@ -203,6 +204,7 @@ end
     @test GameTracing.path_cause.(failures) == [
         TraceCause.TraceStuck{element}(GameTracing.UnresolvedStep),
         TraceCause.TraceStuck{element}(GameTracing.UnmovedPoint),
+        TraceCause.TraceStuck{element}(GameTracing.BelowMinStep),
         TraceCause.NoConvergence{element}(GameTracing.MaxRefusals),
         TraceCause.NotFinite{element}(GameTracing.AtStart),
         TraceCause.Singular{element}(GameTracing.AtStart),

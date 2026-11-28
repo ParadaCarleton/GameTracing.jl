@@ -66,7 +66,7 @@ end
 """
     PathFollowingSettings{E}(; max_step, max_steps, distance, newton_iterations, contraction_limit, target_contraction,
                              target_turn, max_step_growth, reach, orientation_check, split_check, max_refusals,
-                             min_step_ulps, step_metric, linear_solver, endpoint_tolerance, endpoint_ulps)
+                             min_step_ulps, min_step, step_metric, linear_solver, endpoint_tolerance, endpoint_ulps)
 
 The controls of a trace on PathFollowing's pseudo-arclength continuation, an `EngineSettings` for `logit_solve` and
 `trace_endpoint`. The trace runs in `[w; λ]`, the payoff gaps `w = z / λ` and the precision `λ`.
@@ -103,6 +103,10 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
   `TraceStuck` (`UnresolvedStep`) at the float type's resolution.
 - `min_step_ulps`: a predictor that moves no coordinate more than this many ulps fails the trace as `TraceStuck`
   (`UnresolvedStep`), and a corrected point that moves none more fails it as `TraceStuck` (`UnmovedPoint`).
+- `min_step`: Gambit's minimum step `c_hmin`, 1e-8 (path.cc). A predictor no longer than it in Gambit's coordinates
+  `(log p, λ)`, to first order (`GambitTangentNorm`), fails the trace as `TraceStuck` (`BelowMinStep`). It judges each
+  predictor before a cut at the target, as Gambit judges each step it tries. It and `min_step_ulps` both apply, so a
+  trace stops at the first to fire. Zero stops only a predictor that moves nothing in Gambit's coordinates.
 - `linear_solver`: the LinearSolve.jl algorithm for the bordered systems.
 - `endpoint_tolerance`, `endpoint_ulps`: `trace_endpoint`'s last Newton correction at the target must move the profile
   no more than `endpoint_tolerance` in Gambit's norm, past `endpoint_ulps` ulps of each strategy's rounding scale
@@ -123,6 +127,7 @@ struct PathFollowingSettings{E <: Real, L} <: EngineSettings{E}
     split_check::Union{Nothing, PathFollowing.HalfStepCheck{E}}
     max_refusals::Union{Nothing, Int}
     min_step_ulps::Int
+    min_step::E
     step_metric::TraceGeometry{E}
     linear_solver::L
     endpoint_tolerance::E
@@ -148,6 +153,7 @@ function PathFollowingSettings{E}(;
         split_check::Union{Nothing, PathFollowing.HalfStepCheck{E}} = default_split_check(distance),
         max_refusals::Union{Nothing, Integer} = nothing,
         min_step_ulps::Integer = 4,
+        min_step::Real = 1.0e-8,
         # Both engines' default. At growth 1.1 it took 35-68% fewer hard_games steps than the summed metric.
         step_metric::TraceGeometry{E} = default_step_metric(E),
         linear_solver::L = LinearSolve.LUFactorization(),
@@ -158,8 +164,8 @@ function PathFollowingSettings{E}(;
         E(max_step), PathFollowing.checked_limit(:max_steps, max_steps), distance, Int(newton_iterations),
         PathFollowing.contraction_limit_in(E, contraction_limit), optional_limit(E, target_contraction),
         optional_limit(E, target_turn), E(max_step_growth), PathFollowing.reach_in(E, reach), orientation_check,
-        split_check, PathFollowing.checked_limit(:max_refusals, max_refusals), Int(min_step_ulps), step_metric, linear_solver,
-        E(endpoint_tolerance), Int(endpoint_ulps),
+        split_check, PathFollowing.checked_limit(:max_refusals, max_refusals), Int(min_step_ulps), nonnegative_step(E, min_step),
+        step_metric, linear_solver, E(endpoint_tolerance), Int(endpoint_ulps),
     )
 end
 
@@ -180,6 +186,13 @@ function default_split_check(distance::CorrectorDistance{E})::PathFollowing.Half
         ),
     )
     return PathFollowing.HalfStepCheck{E}(; trigger = 13 // 10, tolerance = 10 * distance.tolerance)
+end
+
+"""`min_step` in `E`; a negative or NaN one throws an `ArgumentError`."""
+function nonnegative_step(::Type{E}, min_step::Real)::E where {E <: Real}
+    converted = E(min_step)
+    converted >= 0 || throw(ArgumentError(lazy"min_step must be non-negative; got $min_step"))
+    return converted
 end
 
 """`limit` in `E`, or `nothing` where it is off."""
@@ -251,7 +264,8 @@ function path_algorithm(
     )::PathFollowing.PseudoArclength where {E <: Real}
     (; start) = problem
     pass!!, width = problem.system!!.game.pass!!, length(start) - 1
-    measure = corrector_measure(settings.distance, checked_ranges(logit_ranges(pass!!), width))
+    ranges = checked_ranges(logit_ranges(pass!!), width)
+    measure = corrector_measure(settings.distance, ranges)
     return PathFollowing.PseudoArclength(;
         corrector = PathFollowing.Newton(;
             max_iterations = settings.newton_iterations,
@@ -270,6 +284,7 @@ function path_algorithm(
         accept,
         settings.linear_solver,
         settings.min_step_ulps,
+        min_step = PathFollowing.MinimumStep(GambitTangentNorm(ranges), settings.min_step),
         settings.max_refusals,
     )
 end
@@ -325,13 +340,14 @@ end
 
 """
 The `TraceCause` of a trace that PathFollowing's `failure` ended: `TooManySteps` and `TooManyRefusals` spent their
-budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` step or an `Unmoved` point stuck it, and a start that is not
-finite or has no tangent fails `AtStart`.
+budgets (`MaxSteps`, `MaxRefusals`), an `Unresolved` or `ShortStep` predictor or an `Unmoved` point stuck it, and a
+start that is not finite or has no tangent fails `AtStart`.
 """
 function path_cause(failure::PathFollowing.StepFailure.Type{E})::TraceCause.Type{E} where {E <: Real}
     isa_variant(failure, PathFollowing.StepFailure.TooManySteps) && return TraceCause.NoConvergence{E}(MaxSteps)
     isa_variant(failure, PathFollowing.StepFailure.Unresolved) && return TraceCause.TraceStuck{E}(UnresolvedStep)
     isa_variant(failure, PathFollowing.StepFailure.Unmoved) && return TraceCause.TraceStuck{E}(UnmovedPoint)
+    isa_variant(failure, PathFollowing.StepFailure.ShortStep) && return TraceCause.TraceStuck{E}(BelowMinStep)
     isa_variant(failure, PathFollowing.StepFailure.TooManyRefusals) && return TraceCause.NoConvergence{E}(MaxRefusals)
     isa_variant(failure, PathFollowing.StepFailure.NotFiniteStart) && return TraceCause.NotFinite{E}(AtStart)
     isa_variant(failure, PathFollowing.StepFailure.SingularStart) || throw(ArgumentError(lazy"no trace cause for $failure"))
@@ -371,7 +387,7 @@ end
 `tracer` advanced by one accepted step that stops at precision `precision` (PathFollowing's `step!!` toward a `Bound`),
 and the step (PathFollowing's `AcceptedStep`), or the `TraceFailure` that ends the trace: `NoConvergence` once it has
 taken a set `max_steps` (as PathFollowing's `TooManySteps`), else the `path_cause` of PathFollowing's `Unresolved`,
-`Unmoved` or `TooManyRefusals`. `context` rides on the failure. Use only the returned tracer.
+`ShortStep`, `Unmoved` or `TooManyRefusals`. `context` rides on the failure. Use only the returned tracer.
 """
 function path_step!!(
         tracer::T,
@@ -504,7 +520,7 @@ end
 to a nonzero target: one trace whose steps stop there (`stepped_landing!!`), with `callbacks = (; keep_going,
 accept_corrected, redraw)`. `accept_corrected` sees converged points only (`converged` is `true`), and its `false`
 refuses the point, which shrinks the step (`PositivePrecision`). A stop short of the target fails `TraceStuck` for
-PathFollowing's `Unresolved` or `Unmoved`, `NoConvergence` for a spent budget, and a start PathFollowing refuses fails
+PathFollowing's `Unresolved`, `ShortStep` or `Unmoved`, `NoConvergence` for a spent budget, and a start PathFollowing refuses fails
 `NotFinite` or `Singular` (`path_cause`); the engine record holds PathFollowing's `StepFailure`. The endpoint passes `verified_landing`.
 """
 function engine_endpoint(

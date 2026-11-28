@@ -624,6 +624,28 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test tracer.point == problem.start && tracer.steps == 0
     end
 
+    @testset "a predictor no longer than min_step fails ShortStep, at once or after refusals" begin
+        # The measure doubles the unit tangent, so a step of s has length 2s.
+        doubled = (_, tangent) -> 2 * sqrt(sum(abs2, tangent))
+        line = CurveProblem(Line(), E[0, 0], E[1, 1])
+        floored(length; overrides...) = algorithm(E; min_step = MinimumStep(doubled, E(length)), overrides...)
+        tracer, outcome = step!!(unwrap(init(line, floored(1 // 2); first_step = E(1) / 4)))
+        @test unwrap_error(outcome) == StepFailure.ShortStep{E}(NoRefusal, 0)
+        @test tracer.step_length == E(1) / 4 && tracer.steps == 0
+        _, step = accepted(unwrap(init(line, floored(prevfloat(E(1) / 2)); first_step = E(1) / 4)))
+        @test step.step_length == E(1) / 4
+        # Each refusal halves the step: 1/4, 1/8, 1/16 and 1/32 are refused, and 1/64 has length 1/32.
+        targets = (; target_contraction = nothing, target_correction = nothing, target_turn = nothing)
+        control = StepControl(; targets..., max_step_growth = E(2), max_step = one(E), shrink = E(1) / 2)
+        refusing = floored(1 // 32; step_control = control, accept = (start, predicted, corrected) -> false)
+        tracer, outcome = step!!(unwrap(init(line, refusing; first_step = E(1) / 4)))
+        @test unwrap_error(outcome) == StepFailure.ShortStep{E}(AcceptRefused, 4)
+        @test tracer.step_length == E(1) / 64
+        # A NaN measure ends no trace.
+        _, step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _) -> E(NaN), one(E))); first_step = E(1) / 4)))
+        @test step.step_length == E(1) / 4
+    end
+
     @testset "a bounded step over a fold's top stops at the first crossing" begin
         # From (3/5, 4/5) a step of 4/5 passes y's maximum at (0, 1) to (-7/25, 24/25), so it meets y = 9/10 twice.
         tracer = untargeted(Circle(one(E)), E[3, 4] ./ 5, E[-1, 0]; first_step = E(4) / 5)

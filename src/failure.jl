@@ -13,9 +13,10 @@ PathFollowing step's `max_refusals` (`MaxRefusals`), which defaults to `nothing`
 """
 Why a trace stuck short of its target: a predictor below the float type's resolution (`UnresolvedStep`), an
 accepted point that did not move from the last (`UnmovedPoint`), a BifurcationKit start that would not correct
-(`UncorrectedStart`), or a `keep_going` or a refusal that stopped it (`StoppedShort`).
+(`UncorrectedStart`), a `keep_going` or a refusal that stopped it (`StoppedShort`), or a PathFollowing predictor no
+longer than Gambit's minimum step (`BelowMinStep`, `PathFollowingSettings`' `min_step`).
 """
-@enum StuckReason UnresolvedStep UnmovedPoint UncorrectedStart StoppedShort
+@enum StuckReason UnresolvedStep UnmovedPoint UncorrectedStart StoppedShort BelowMinStep
 
 """Where a trace failed: at its flat start (`AtStart`), on its way to the target (`MidTrace`) or at the endpoint check (`AtEndpoint`)."""
 @enum TraceStage AtStart MidTrace AtEndpoint

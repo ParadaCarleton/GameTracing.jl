@@ -216,8 +216,26 @@ coordinates. The orientation check reads its sign from this LU in O(n).
 struct StaticLU end
 
 """
+    MinimumStep(measure, length)
+
+`PseudoArclength`'s floor under each predictor in the caller's coordinates. `measure(point, tangent)` is the norm
+there of the tangent at `point`, so a predictor of `step_length` has length `step_length * measure(point, tangent)` to
+first order. A predictor no longer than `length` ends the trace as `ShortStep`. A NaN measure passes.
+"""
+struct MinimumStep{M, E <: Real}
+    measure::M
+    length::E
+end
+
+"""Whether `floor` (`MinimumStep`) ends the trace at a predictor of `step_length` along `tangent` from `point`."""
+short_step(::Nothing, ::AbstractVector, ::AbstractVector, ::Real)::Bool = false
+function short_step(floor::MinimumStep, point::AbstractVector{E}, tangent::AbstractVector{E}, step_length::E)::Bool where {E <: Real}
+    return step_length * floor.measure(point, tangent) <= floor.length
+end
+
+"""
     PseudoArclength(; corrector, step_control, metric, turn_metric = metric, orientation_check, split_check,
-                    linear_solver, accept = AcceptAll(), min_step_ulps = 4, max_refusals = nothing)
+                    linear_solver, accept = AcceptAll(), min_step_ulps = 4, min_step = nothing, max_refusals = nothing)
 
 Pseudo-arclength continuation with an Euler predictor along the bordered tangent.
 
@@ -236,11 +254,13 @@ Pseudo-arclength continuation with an Euler predictor along the bordered tangent
 - `min_step_ulps`: a predictor that moves no coordinate by more than this many ulps of its size ends the trace
   as `Unresolved`; smaller steps cannot add a point. The check judges the step before a `Bound` cuts it. A corrected
   point that moves no coordinate past it ends the trace as `Unmoved`, unless the step lands on the `Bound`.
+- `min_step`: a `MinimumStep`, a floor on the predictor's length in the caller's own coordinates; a predictor no
+  longer than it ends the trace as `ShortStep`. `nothing` sets no floor. It judges the step before a `Bound` cuts it.
 - `max_refusals`: refusals in one step before the trace ends as `TooManyRefusals`, or `nothing` for no limit. Each
   refusal shrinks the step (`StepControl`'s `shrink`), and a retry that rounds back to its length fails `Unresolved`,
   so a step ends at the float type's resolution without a limit.
 """
-struct PseudoArclength{C <: Newton, S <: StepControl, M <: Metric, T <: Metric, O <: Union{Nothing, DeterminantSign}, K <: Union{Nothing, HalfStepCheck}, L, A, R <: Union{Nothing, Int}}
+struct PseudoArclength{C <: Newton, S <: StepControl, M <: Metric, T <: Metric, O <: Union{Nothing, DeterminantSign}, K <: Union{Nothing, HalfStepCheck}, L, A, N <: Union{Nothing, MinimumStep}, R <: Union{Nothing, Int}}
     corrector::C
     step_control::S
     metric::M
@@ -250,6 +270,7 @@ struct PseudoArclength{C <: Newton, S <: StepControl, M <: Metric, T <: Metric, 
     linear_solver::L
     accept::A
     min_step_ulps::Int
+    min_step::N
     # A type parameter, not a `Union` field, so a batch algorithm stays isbits.
     max_refusals::R
 end
@@ -275,15 +296,16 @@ struct AcceptAll end
 
 function PseudoArclength(;
         corrector::C, step_control::S, metric::M, turn_metric::T = metric, orientation_check::O, split_check::K,
-        linear_solver::L, accept::A = AcceptAll(), min_step_ulps::Integer = 4, max_refusals::Union{Nothing, Integer} = nothing,
-    )::PseudoArclength{C, S, M, T, O, K, L, A} where {C <: Newton, S <: StepControl, M <: Metric, T <: Metric, O <: Union{Nothing, DeterminantSign}, K <: Union{Nothing, HalfStepCheck}, L, A}
+        linear_solver::L, accept::A = AcceptAll(), min_step_ulps::Integer = 4, min_step::N = nothing,
+        max_refusals::Union{Nothing, Integer} = nothing,
+    )::PseudoArclength{C, S, M, T, O, K, L, A, N} where {C <: Newton, S <: StepControl, M <: Metric, T <: Metric, O <: Union{Nothing, DeterminantSign}, K <: Union{Nothing, HalfStepCheck}, L, A, N <: Union{Nothing, MinimumStep}}
     min_step_ulps >= 0 || throw(ArgumentError(lazy"min_step_ulps must be non-negative; got $min_step_ulps"))
     refusable_correction(step_control, corrector.distance)
     reachable_trigger(step_control, split_check)
     limit = checked_limit(:max_refusals, max_refusals)
-    return PseudoArclength{C, S, M, T, O, K, L, A, typeof(limit)}(
+    return PseudoArclength{C, S, M, T, O, K, L, A, N, typeof(limit)}(
         corrector, step_control, metric, turn_metric, orientation_check, split_check, linear_solver, accept,
-        Int(min_step_ulps), limit,
+        Int(min_step_ulps), min_step, limit,
     )
 end
 

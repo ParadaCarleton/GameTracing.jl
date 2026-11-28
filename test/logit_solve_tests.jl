@@ -417,6 +417,8 @@ end
     @test norm(element[3, -1, 0], element[0, 0, 2]) ≈ 2 * sqrt(1 + (9 + 1) / 2)
     # At λ = log 3 a gap of 1 gives p = (3/4, 1/4): dz = λ dw moves the two log probabilities by λ/4 and -3λ/4.
     @test GameTracing.GambitTangentNorm((1:1,))(element[1, log(3)], element[1, 0]) ≈ log(element(3)) * sqrt(element(10)) / 4
+    # A slope whose square overflows Float32: at λ = 0, d log p = ±w dλ / 2.
+    @test GameTracing.GambitTangentNorm((1:1,))(element[1.0e20, 0], element[0, 1]) ≈ sqrt(element(2)) * element(5.0e19)
     # A floor past the opening step stops the trace before its first point.
     gains = NormalFormGains(map(table -> element.(table), LOGITNASH_GAMES.prisoners_dilemma))
     floored = unwrap_error(logit_solve(gains; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, min_step = 1000)))

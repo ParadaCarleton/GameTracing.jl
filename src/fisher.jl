@@ -141,7 +141,8 @@ end
 The norm of a tangent `[dw; dλ]` at a point `[w; λ]` in Gambit's coordinates `(log p, λ)` (path.cc), to first order:
 `√(Σ (d log pₛ)² + dλ²)` over every strategy of the players of `ranges` (`logit_ranges`), each reference strategy too.
 A logit moves `dz = λ dw + w dλ`, and `d log pₛ = dzₛ - Σₜ pₜ dzₜ` over its player's strategies. The slopes come from
-the tangent, so the norm keeps its relative accuracy at a step far under the point's rounding. Tuple ranges make it isbits.
+the tangent, so the norm keeps its relative accuracy at a step far under the point's rounding. `hypot` sums the
+squares, so a slope past the square root of `floatmax` does not overflow. Tuple ranges make it isbits.
 """
 struct GambitTangentNorm{R} <: Function
     ranges::R
@@ -149,7 +150,7 @@ end
 
 function (gambit::GambitTangentNorm{R})(point::AbstractVector{E}, tangent::AbstractVector{E})::E where {R, E <: Real}
     precision, precision_slope = last(point), last(tangent)
-    squared = abs2(precision_slope)
+    norm = abs(precision_slope)
     for range in gambit.ranges
         normalizer = log_normalizer(point, range)
         # The reference strategy's logit is zero at every point, so its slope is zero too.
@@ -157,12 +158,12 @@ function (gambit::GambitTangentNorm{R})(point::AbstractVector{E}, tangent::Abstr
         for index in range
             mean_slope += exp(log_probability(point, index, normalizer)) * (precision * tangent[index] + point[index] * precision_slope)
         end
-        squared += abs2(mean_slope)
+        norm = hypot(norm, mean_slope)
         for index in range
-            squared += abs2(precision * tangent[index] + point[index] * precision_slope - mean_slope)
+            norm = hypot(norm, precision * tangent[index] + point[index] * precision_slope - mean_slope)
         end
     end
-    return sqrt(squared)
+    return norm
 end
 
 """

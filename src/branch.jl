@@ -89,6 +89,12 @@ Base.@propagate_inbounds function Base.getindex(ranges::EqualRanges, player::Int
     return ((player - 1) * ranges.logits + 1):(player * ranges.logits)
 end
 
+# Here, as fisher.jl loads before `EqualRanges`.
+function logit_player(ranges::EqualRanges, index::Integer)::Integer
+    checkbounds(1:(ranges.players * ranges.logits), index)
+    return cld(index, ranges.logits)
+end
+
 """
     gap_bound(pass!!)
 

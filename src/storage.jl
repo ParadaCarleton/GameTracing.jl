@@ -1,4 +1,4 @@
-using PathFollowing: PathFollowing, @into!!, GroupArray, GroupVector
+using PathFollowing: PathFollowing, GroupArray
 using StaticArrays: SArray, setindex
 
 """
@@ -17,22 +17,6 @@ end
 
 @inline function set_entry!!(array::A, entry::Number, indices::Integer...)::A where {A <: GroupArray}
     return PathFollowing.set_element!!(array, LinearIndices(array)[indices...], entry)
-end
-
-"""
-`vector` with `entry(index)` at each index in `range`: written in place into a mutable vector, or a new static vector.
-A group vector (`GroupVector`) takes the run in one write between two barriers. Use the returned vector.
-"""
-@inline function set_run!!(vector::V, entry::F, range::AbstractUnitRange{<:Integer})::V where {V <: AbstractVector, F}
-    for index in range
-        vector = set_entry!!(vector, entry(index), index)
-    end
-    return vector
-end
-
-@inline function set_run!!(vector::V, entry::F, range::AbstractUnitRange{<:Integer})::V where {V <: GroupVector, F}
-    @into!! view(vector, range) .= entry.(range)
-    return vector
 end
 
 """`array` set to zeros: in place for a mutable array, or a new static array. Use the returned array."""

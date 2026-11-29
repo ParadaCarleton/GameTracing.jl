@@ -409,3 +409,24 @@ end
     @test_throws "non-negative" EqualRanges(1, -1)
     @test isempty(EqualRanges(0, 2)) && EqualRanges(2, 0) == [1:0, 1:0]
 end
+
+@testset "a logit's player comes from tuple or equal ranges, and a logit outside them throws" begin
+    for (ranges, players) in (((1:2, 3:3, 4:6), [1, 1, 2, 3, 3, 3]), (EqualRanges(3, 2), [1, 1, 2, 2, 3, 3]))
+        @test GameTracing.logit_player.((ranges,), 1:6) == players
+        @test_throws BoundsError GameTracing.logit_player(ranges, 0)
+        @test_throws BoundsError GameTracing.logit_player(ranges, 7)
+    end
+    @test_throws BoundsError GameTracing.logit_player(EqualRanges(2, 0), 1)
+end
+
+@testset "a freeze in group memory holds each probability a Vector freeze does ($element)" for element in (Float32, widen(Float32))
+    rng = Xoshiro(3)
+    for ranges in ((1:2, 3:3, 4:6), EqualRanges(3, 2)), _ in 1:4
+        point = [3 .* randn(rng, element, 6); one(element)]
+        metric = GameTracing.FisherMetric(ranges, one(element), GameTracing.LogPrecisionTerm, one(element), one(element))
+        hosted = PathFollowing.frozen_metric(metric, point)
+        grouped = PathFollowing.frozen_metric(metric, copyto!(group_flat(element, 7, 64), point))
+        @test collect(grouped.probabilities) ≈ hosted.probabilities rtol = 4 * eps(element)
+        @test collect(grouped.references) ≈ hosted.references rtol = 4 * eps(element)
+    end
+end

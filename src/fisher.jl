@@ -1,7 +1,7 @@
 using BifurcationKit: BifurcationKit
 using ErrorfreeArithmetic: two_hilo_diff, two_prod, two_sum
 using LogExpFunctions: log1pmx
-using PathFollowing: PathFollowing, @into!!
+using PathFollowing: PathFollowing, @into!!, GroupVector
 using StaticArrays: SVector, StaticVector
 """The gap of strategy `index` at a point `[w; λ]`: `w[index]`, or zero for the reference strategy, `index = 0`."""
 function strategy_gap(point::AbstractVector{E}, index::Integer)::E where {E <: Real}
@@ -334,29 +334,56 @@ function PathFollowing.frozen_metric(
     return PathFollowing.freeze_metric!!(frozen, point)
 end
 
-# Each player's normalizer once, for its run of probabilities and its reference: a group array takes each write between
-# two barriers (`set_run!!`, `set_entry!!`).
 function PathFollowing.freeze_metric!!(frozen::F, point::AbstractVector{E})::F where {E <: Real, F <: FrozenFisher{<:FisherMetric, E}}
     (; metric) = frozen
     copied = @into!! frozen.point .= point
-    probabilities, references = frozen.probabilities, frozen.references
-    for (player, range) in enumerate(metric.ranges)
-        probability = NormalizedProbability(point, log_normalizer(point, range))
-        probabilities = set_run!!(probabilities, probability, range)
-        references = set_entry!!(references, probability(0), player)
-    end
+    probabilities, references = frozen_probabilities!!(frozen.probabilities, frozen.references, point, metric.ranges)
     root = @into!! frozen.root .= precision_dot_root(metric, last(point))
     return F(metric, copied, probabilities, references, frozen.state_weight, frozen.palc_state_weight, root)
 end
 
-"""A player's strategy probabilities at a point `[w; λ]` by logit index (0 for its reference), from its `log_normalizer`."""
-struct NormalizedProbability{V <: AbstractVector, E <: Real}
-    point::V
-    normalizer::Tuple{Int, E}
+"""
+`probabilities` and `references` holding each strategy's probability by its logit and each player's reference probability
+at a point `[w; λ]`, over the players of `ranges` (`logit_ranges`). This loop takes each `log_normalizer` once.
+"""
+function frozen_probabilities!!(
+        probabilities::Q, references::R, point::AbstractVector{E}, ranges::Any,
+    )::Tuple{Q, R} where {E <: Real, Q <: AbstractVector{E}, R <: AbstractVector{E}}
+    for (player, range) in enumerate(ranges)
+        normalizer = log_normalizer(point, range)
+        for index in range
+            probabilities = set_entry!!(probabilities, exp(log_probability(point, index, normalizer)), index)
+        end
+        references = set_entry!!(references, exp(log_probability(point, 0, normalizer)), player)
+    end
+    return (probabilities, references)
 end
 
-function (probability::NormalizedProbability{<:AbstractVector, E})(index::Integer)::E where {E <: Real}
-    return exp(log_probability(probability.point, index, probability.normalizer))
+"""
+Group arrays: one write per vector, between two barriers, for every player at once. Each entry's lane takes its own
+player's `log_normalizer`: a player of `n` logits takes it `n` times, on parallel lanes.
+"""
+function frozen_probabilities!!(
+        probabilities::Q, references::R, point::AbstractVector{E}, ranges::Any,
+    )::Tuple{Q, R} where {E <: Real, Q <: GroupVector{E}, R <: GroupVector{E}}
+    logits, players = eachindex(probabilities), eachindex(references)
+    # A 1-tuple broadcasts as one entry: every lane reads the whole point and ranges.
+    probabilities = @into!! probabilities .= strategy_probability.((point,), (ranges,), logit_player.((ranges,), logits), logits)
+    references = @into!! references .= strategy_probability.((point,), (ranges,), players, 0)
+    return (probabilities, references)
+end
+
+"""Player `player`'s probability of logit `index` (0 for its reference) at a point `[w; λ]`, over the players of `ranges`."""
+function strategy_probability(point::AbstractVector{E}, ranges::Any, player::Integer, index::Integer)::E where {E <: Real}
+    return exp(log_probability(point, index, log_normalizer(point, ranges[player])))
+end
+
+"""The player whose run of `ranges` (`logit_ranges`) holds logit `index`."""
+function logit_player(ranges::Any, index::Integer)::Integer
+    for (player, range) in enumerate(ranges)
+        index in range && return player
+    end
+    throw(BoundsError(ranges, index))
 end
 
 function PathFollowing.stored(frozen::FrozenFisher{M, E})::FrozenFisher{M, E} where {M <: FisherMetric, E <: Real}

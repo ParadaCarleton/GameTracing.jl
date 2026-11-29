@@ -156,7 +156,7 @@ end
 function rounded_frozen(frozen::GameTracing.FrozenFisher{<:Any, E}, number::Type{Rounded{E, W}})::GameTracing.FrozenFisher where {E, W}
     point = number.(frozen.point)
     return GameTracing.FrozenFisher(
-        frozen.metric, point, number.(frozen.probabilities), number.(frozen.references), frozen.pivots,
+        frozen.metric, point, number.(frozen.probabilities), number.(frozen.references),
         number(frozen.state_weight), number(frozen.palc_state_weight), number.(frozen.root),
     )
 end

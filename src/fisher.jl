@@ -27,17 +27,23 @@ which keeps its relative accuracy at a large common logit. No centered logit is 
 `log1p` of the other strategies' sum keeps its relative accuracy where that sum is under `eps`.
 """
 function log_normalizer(point::AbstractVector{E}, range::UnitRange{Int})::Tuple{Int, E} where {E <: Real}
+    pivot = strategy_pivot(point, range)
+    total = iszero(pivot) ? zero(E) : exp(centered_logit(point, 0, pivot))
+    for index in range
+        total += index == pivot ? zero(E) : exp(centered_logit(point, index, pivot))
+    end
+    return (pivot, log1p(total))
+end
+
+"""A player's pivot at a point `[w; λ]`, its logits in `range`: the first largest gap, or 0 for its reference (`log_normalizer`)."""
+function strategy_pivot(point::AbstractVector{E}, range::UnitRange{Int})::Int where {E <: Real}
     pivot, direction = 0, sign(last(point))
     for index in range
         if direction * point[index] > direction * strategy_gap(point, pivot)
             pivot = index
         end
     end
-    total = iszero(pivot) ? zero(E) : exp(centered_logit(point, 0, pivot))
-    for index in range
-        total += index == pivot ? zero(E) : exp(centered_logit(point, index, pivot))
-    end
-    return (pivot, log1p(total))
+    return pivot
 end
 
 """The log probability of strategy `index` (0 for the reference) at a point `[w; λ]`, its player's `log_normalizer` `normalizer`."""
@@ -284,41 +290,38 @@ struct FisherMetric{R, E <: Real} <: PathFollowing.Metric
 end
 
 """
-    FrozenFisher(metric, point, probabilities, references, pivots, state_weight, palc_state_weight, root)
+    FrozenFisher(metric, point, probabilities, references, state_weight, palc_state_weight, root)
 
-`metric` (`FisherMetric`) frozen at `point = [w; λ]`: each strategy's probability by its logit, each player's reference
-probability, and each player's pivot, its most probable strategy's logit index or 0 for its reference. The products
-center each player's logit moves on its pivot's move. A move common to every strategy but an extinct reference then
-keeps its Fisher length `√p_ref`, which a raw `Σ qᵢΔzᵢ² - (Σ qᵢΔzᵢ)²` rounds away. The buffers follow `point`'s storage:
-mutable arrays change in place, and static ones make the state isbits (`freeze_metric!!`). `state_weight` and
-`palc_state_weight` are `metric`'s, and `root` holds `precision_dot_root` at `point` as its only entry. The products
-read these values in `E` and `metric`'s ranges, nothing else.
+`metric` (`FisherMetric`) frozen at `point = [w; λ]`: each strategy's probability by its logit and each player's
+reference probability. The products center each player's logit moves on its pivot's move, its most probable strategy
+at `point` (`strategy_pivot`). A move common to every strategy but an extinct reference then keeps its Fisher length
+`√p_ref`, which a raw `Σ qᵢΔzᵢ² - (Σ qᵢΔzᵢ)²` rounds away. The buffers follow `point`'s storage: mutable arrays change
+in place, static ones make the state isbits, and group arrays store as handles (`freeze_metric!!`, `stored`).
+`state_weight` and `palc_state_weight` are `metric`'s, and `root` holds `precision_dot_root` at `point` as its only
+entry. The products read these values in `E` and `metric`'s ranges, nothing else.
 """
 struct FrozenFisher{
         M <: FisherMetric,
         E <: Real,
-        V <: AbstractVector{E},
-        Q <: AbstractVector{E},
-        R <: AbstractVector{E},
-        I <: AbstractVector{Int},
-        O <: AbstractVector{E},
+        V <: PathFollowing.StoredVector{E},
+        Q <: PathFollowing.StoredVector{E},
+        R <: PathFollowing.StoredVector{E},
+        O <: PathFollowing.StoredVector{E},
     }
     metric::M
     point::V
     probabilities::Q
     references::R
-    pivots::I
     state_weight::E
     palc_state_weight::E
     root::O
 end
 
 function PathFollowing.frozen_metric(metric::FisherMetric{R, E}, point::AbstractVector{E})::FrozenFisher{FisherMetric{R, E}, E} where {R, E <: Real}
-    players = length(metric.ranges)
-    copied, pivots = copyto!(similar(point), point), fill!(similar(point, Int, players), 0)
-    probabilities, references = fill!(similar(copied, length(point) - 1), zero(E)), fill!(similar(copied, players), zero(E))
+    copied = copyto!(similar(point), point)
+    probabilities, references = similar(copied, length(point) - 1), similar(copied, length(metric.ranges))
     (; state_weight, palc_state_weight) = metric
-    frozen = FrozenFisher(metric, copied, probabilities, references, pivots, state_weight, palc_state_weight, fill!(similar(copied, 1), zero(E)))
+    frozen = FrozenFisher(metric, copied, probabilities, references, state_weight, palc_state_weight, similar(copied, 1))
     return PathFollowing.freeze_metric!!(frozen, point)
 end
 
@@ -327,24 +330,42 @@ function PathFollowing.frozen_metric(
         point::StaticVector{P, E},
     )::FrozenFisher{FisherMetric{R, E}, E} where {N, R <: NTuple{N, UnitRange{Int}}, P, E <: Real}
     (; state_weight, palc_state_weight) = metric
-    blank = zeros(SVector{N, E})
-    frozen = FrozenFisher(metric, SVector(point), zeros(SVector{P - 1, E}), blank, zeros(SVector{N, Int}), state_weight, palc_state_weight, zeros(SVector{1, E}))
+    frozen = FrozenFisher(metric, SVector(point), zeros(SVector{P - 1, E}), zeros(SVector{N, E}), state_weight, palc_state_weight, zeros(SVector{1, E}))
     return PathFollowing.freeze_metric!!(frozen, point)
 end
 
+# One write per buffer: each entry reads its own player's normalizer, so a group array takes each between two barriers.
 function PathFollowing.freeze_metric!!(frozen::F, point::AbstractVector{E})::F where {E <: Real, F <: FrozenFisher{<:FisherMetric, E}}
-    (; metric, probabilities, references, pivots) = frozen
+    (; metric) = frozen
+    (; ranges) = metric
     copied = @into!! frozen.point .= point
-    for (player, range) in enumerate(metric.ranges)
-        normalizer = log_normalizer(point, range)
-        pivots = set_entry!!(pivots, first(normalizer), player)
-        references = set_entry!!(references, exp(log_probability(point, 0, normalizer)), player)
-        for index in range
-            probabilities = set_entry!!(probabilities, exp(log_probability(point, index, normalizer)), index)
-        end
-    end
-    root = set_entry!!(frozen.root, precision_dot_root(metric, last(point)), firstindex(frozen.root))
-    return F(metric, copied, probabilities, references, pivots, frozen.state_weight, frozen.palc_state_weight, root)
+    probabilities = @into!! frozen.probabilities .= strategy_probability.((point,), (ranges,), axes(frozen.probabilities, 1))
+    references = @into!! frozen.references .= reference_probability.((point,), (ranges,), axes(frozen.references, 1))
+    root = @into!! frozen.root .= precision_dot_root(metric, last(point))
+    return F(metric, copied, probabilities, references, frozen.state_weight, frozen.palc_state_weight, root)
+end
+
+"""The probability of logit `index`'s strategy at a point `[w; λ]`, its player's range in `ranges` (`player_range`)."""
+function strategy_probability(point::AbstractVector{E}, ranges::Any, index::Integer)::E where {E <: Real}
+    range = player_range(ranges, index)
+    return exp(log_probability(point, index, log_normalizer(point, range)))
+end
+
+"""The probability of player `player`'s reference strategy at a point `[w; λ]`, its range `ranges[player]`."""
+function reference_probability(point::AbstractVector{E}, ranges::Any, player::Integer)::E where {E <: Real}
+    return exp(log_probability(point, 0, log_normalizer(point, ranges[player])))
+end
+
+PathFollowing.stored(frozen::FrozenFisher)::FrozenFisher = stored_fisher(PathFollowing.stored, frozen)
+
+function PathFollowing.stored_view(memory::PathFollowing.GroupMemory, frozen::FrozenFisher)::FrozenFisher
+    return stored_fisher(Base.Fix1(PathFollowing.stored_view, memory), frozen)
+end
+
+"""`frozen` with `convert` applied to each buffer: their handles (`stored`), or their views (`stored_view`)."""
+function stored_fisher(convert::Any, frozen::FrozenFisher)::FrozenFisher
+    (; metric, point, probabilities, references, state_weight, palc_state_weight, root) = frozen
+    return FrozenFisher(metric, convert(point), convert(probabilities), convert(references), state_weight, palc_state_weight, convert(root))
 end
 
 """
@@ -404,9 +425,8 @@ function logit_move(frozen::FrozenFisher{<:FisherMetric, E}, vector::AbstractVec
     return last(frozen.point) * vector[index] + frozen.point[index] * last(vector)
 end
 
-"""`vector`'s logit move of player `player`'s pivot (`FrozenFisher`), zero for its reference."""
-function pivot_move(frozen::FrozenFisher{<:FisherMetric, E}, vector::AbstractVector{E}, player::Integer)::E where {E <: Real}
-    pivot = frozen.pivots[player]
+"""`vector`'s logit move of the pivot `pivot` (`strategy_pivot`), zero for a reference pivot."""
+function pivot_move(frozen::FrozenFisher{<:FisherMetric, E}, vector::AbstractVector{E}, pivot::Integer)::E where {E <: Real}
     return iszero(pivot) ? zero(E) : logit_move(frozen, vector, pivot)
 end
 
@@ -439,7 +459,8 @@ function player_inner(
         player::Integer,
         range::UnitRange{Int},
     )::E where {E <: Real}
-    left_pivot, right_pivot = pivot_move(frozen, left, player), pivot_move(frozen, right, player)
+    pivot = strategy_pivot(frozen.point, range)
+    left_pivot, right_pivot = pivot_move(frozen, left, pivot), pivot_move(frozen, right, pivot)
     left_mean, right_mean = centered_mean(frozen, left, player, range, left_pivot), centered_mean(frozen, right, player, range, right_pivot)
     # The reference's move is zero: its deviation is `-(pivot + mean)` on each side.
     total = frozen.references[player] * (left_pivot + left_mean) * (right_pivot + right_mean)
@@ -480,8 +501,8 @@ function player_apply!!(
         range::UnitRange{Int},
         gap_scale::E,
     )::Tuple{V, E} where {E <: Real, V <: AbstractVector{E}}
-    pivot_index = frozen.pivots[player]
-    pivot = pivot_move(frozen, vector, player)
+    pivot_index = strategy_pivot(frozen.point, range)
+    pivot = pivot_move(frozen, vector, pivot_index)
     mean = centered_mean(frozen, vector, player, range, pivot)
     information, pivot_gap = frozen.references[player] * (pivot + mean), strategy_gap(frozen.point, pivot_index)
     pulled, others = pivot_gap * information, zero(E)

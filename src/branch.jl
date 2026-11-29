@@ -1,6 +1,6 @@
 using BifurcationKit: BifurcationKit
 using LinearAlgebra: mul!
-using PathFollowing: @into!!
+using PathFollowing: @into!!, GroupMatrix, GroupVector
 using StaticArrays: SMatrix, SVector, StaticMatrix, StaticVector, pop, push
 """
     LogitGame(pass!!, target_precision)
@@ -20,7 +20,8 @@ struct LogitGame{P, T <: Real}
         stored = convert(T, target_precision)
         # Both: a conversion can round a negative target to -0 or a huge one to Inf.
         if !(reachable(target_precision) && reachable(stored))
-            throw(ArgumentError("target_precision must be non-negative and finite in $T; got $target_precision"))
+            # Lazy: a GPU cannot build an interpolated message.
+            throw(ArgumentError(lazy"target_precision must be non-negative and finite in $T; got $target_precision"))
         end
         return new{P, T}(pass!!, stored)
     end
@@ -53,9 +54,55 @@ pass_workspace(::Any, ::AbstractVector)::Nothing = nothing
 Each player's range in the stacked logits of `pass!!`'s game: the logits of its strategies against its reference
 strategy, one `UnitRange{Int}` per player in a tuple or vector, tiling the logits in order (`checked_ranges`). A player
 with two strategies has one logit; a player with one strategy has an empty range. The Fisher metric (`FisherDistance`) and the corrector's KL limit (`max_kl`) read
-it. It has no default: a pass traced under either must define it.
+it. It has no default: a pass traced under either must define it. Players of one size each take `EqualRanges`, whose
+type holds no count: one compiled trace then serves every player count.
 """
 function logit_ranges end
+
+"""
+    EqualRanges(players, logits)
+
+`logit_ranges` of `players` players of `logits` logits each, in order: player `p` has `(p - 1) logits + 1:p logits`.
+It is isbits and its type holds no count, so a device trace compiles once for every player count.
+"""
+struct EqualRanges <: AbstractVector{UnitRange{Int}}
+    players::Int
+    logits::Int
+    function EqualRanges(players::Integer, logits::Integer)::EqualRanges
+        # Constant message: a GPU cannot build an interpolated one.
+        players >= 0 && logits >= 0 || throw(ArgumentError("equal ranges have a non-negative player count and size"))
+        return new(players, logits)
+    end
+end
+
+# `typeof` form: fatou's call-arity reads a lone `size` method as the only one (jolars/fatou#156).
+function (::typeof(Base.size))(ranges::EqualRanges)::Tuple{Int}
+    return (ranges.players,)
+end
+
+function Base.IndexStyle(::Type{EqualRanges})::IndexLinear
+    return IndexLinear()
+end
+
+Base.@propagate_inbounds function Base.getindex(ranges::EqualRanges, player::Int)::UnitRange{Int}
+    @boundscheck checkbounds(ranges, player)
+    return ((player - 1) * ranges.logits + 1):(player * ranges.logits)
+end
+
+"""The range of `ranges` (`logit_ranges`) that holds logit `index`; a logit outside them throws an `ArgumentError`."""
+function player_range(ranges::Any, index::Integer)::UnitRange{Int}
+    for range in ranges
+        index in range && return range
+    end
+    # Constant message: a GPU cannot build an interpolated one.
+    throw(ArgumentError("the logit lies in no player's range"))
+end
+
+function player_range(ranges::EqualRanges, index::Integer)::UnitRange{Int}
+    # Before the division: no logit lies in players of no logits.
+    1 <= index <= ranges.players * ranges.logits || throw(ArgumentError("the logit lies in no player's range"))
+    return ranges[cld(index, ranges.logits)]
+end
 
 """
     gap_bound(pass!!)
@@ -90,7 +137,8 @@ function checked_ranges(ranges::R, width::Integer)::R where {R}
         next = last(range) + 1
     end
     if !(tiled && next == width + 1)
-        throw(ArgumentError("the logit ranges $(collect(ranges)) do not tile the logits 1:$width in order"))
+        # Lazy: a GPU cannot build an interpolated message.
+        throw(ArgumentError(lazy"the logit ranges $ranges do not tile the logits 1:$width in order"))
     end
     return ranges
 end
@@ -234,10 +282,7 @@ function branch_rows!!(
     pass_work, gain, gain_slope, precision_column = run_pass!!(game.pass!!, pass_work, gain, gain_slope, precision_column, logits, precision)
     # `∂F/∂λ` first: it reads `∂G/∂z`, which the next line overwrites.
     precision_column = precision_slope!!(precision_column, gain_slope, gaps)
-    gain_slope = @into!! gain_slope .= .-precision .* gain_slope
-    for diagonal in axes(gain_slope, 1)
-        gain_slope = set_entry!!(gain_slope, gain_slope[diagonal, diagonal] + one(E), diagonal, diagonal)
-    end
+    gain_slope = unit_less_scaled!!(gain_slope, precision)
     gain = @into!! gain .= gaps .- gain
     return (joined_rows!!(residual, jacobian, gain, gain_slope, precision_column)..., logits, pass_work)
 end
@@ -255,9 +300,41 @@ function pass_blocks(residual::StaticVector{W, E}, ::StaticMatrix)::Tuple{Static
     return residual, zeros(SMatrix{W, W, E}), zeros(SVector{W, E})
 end
 
+"""`I - λ S` from `S = ∂G/∂z` in `slope` and `λ = precision` (`@into!!`). A group array takes it in one write."""
+function unit_less_scaled!!(slope::S, precision::E)::S where {E <: Real, S <: AbstractMatrix{E}}
+    slope = @into!! slope .= .-precision .* slope
+    for diagonal in axes(slope, 1)
+        slope = set_entry!!(slope, slope[diagonal, diagonal] + one(E), diagonal, diagonal)
+    end
+    return slope
+end
+
+function unit_less_scaled!!(slope::S, precision::E)::S where {E <: Real, S <: GroupMatrix{E}}
+    return @into!! slope .= unit_less_scaled.(axes(slope, 1), transpose(axes(slope, 2)), precision, slope)
+end
+
+"""Entry `(row, column)` of `I - λ S`, from `S`'s entry `entry` and `λ = precision`."""
+function unit_less_scaled(row::Integer, column::Integer, precision::E, entry::E)::E where {E <: Real}
+    return row == column ? one(E) - precision * entry : -precision * entry
+end
+
 """`∂F/∂λ = -(∂G/∂z w + ∂G/∂λ)` from `∂G/∂λ` in `column`, `∂G/∂z` in `slope` and the gaps `w` (`@into!!`)."""
 function precision_slope!!(column::C, slope::AbstractMatrix{E}, gaps::AbstractVector{E})::C where {E <: Real, C <: AbstractVector{E}}
     return mul!(column, slope, gaps, -one(E), -one(E))
+end
+
+# A group array has no `mul!`: each lane sums its rows' products.
+function precision_slope!!(column::C, slope::GroupMatrix{E}, gaps::GroupVector{E})::C where {E <: Real, C <: GroupVector{E}}
+    return @into!! column .= .-row_product.(axes(column, 1), (slope,), (gaps,)) .- column
+end
+
+"""Row `row` of `slope` times `vector`: the sum of their products in column order."""
+function row_product(row::Integer, slope::AbstractMatrix{E}, vector::AbstractVector{E})::E where {E <: Real}
+    total = zero(E)
+    for column in axes(slope, 2)
+        total += slope[row, column] * vector[column]
+    end
+    return total
 end
 
 function precision_slope!!(
@@ -326,9 +403,19 @@ function branch_arrays(::StaticVector{W, E})::Tuple{StaticVector{W, E}, StaticMa
     return zeros(SVector{W, E}), zeros(SMatrix{W, W + 1, E})
 end
 
-"""`vector` with `entry` appended: a new mutable array, or a new static array."""
+"""`vector` with `entry` appended: a new mutable array, or a new static array. A group array takes it from its memory."""
 function appended(vector::AbstractVector{E}, entry::E)::AbstractVector{E} where {E <: Real}
     return [vector; entry]
+end
+
+function appended(vector::GroupVector{E}, entry::E)::GroupVector{E} where {E <: Real}
+    longer = similar(vector, length(vector) + 1)
+    return @into!! longer .= appended_entry.(axes(longer, 1), (vector,), entry)
+end
+
+"""Entry `index` of `vector` with `entry` appended."""
+function appended_entry(index::Integer, vector::AbstractVector{E}, entry::E)::E where {E <: Real}
+    return index <= length(vector) ? vector[index] : entry
 end
 
 function appended(vector::StaticVector{<:Any, E}, entry::E)::StaticVector{<:Any, E} where {E <: Real}
@@ -346,7 +433,7 @@ function trace_start(game::LogitGame, flat::AbstractVector{E}, pass_work::Any)::
     point = appended(flat, zero(E))
     residual, _, _, _ = branch_rows!!(residual, jacobian, zero(flat), pass_work, game, point)
     # The residual at the flat start is `0 - G`.
-    return appended(.-residual, zero(E))
+    return appended(@into!!(residual .= .-residual), zero(E))
 end
 
 """

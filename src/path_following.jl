@@ -785,25 +785,26 @@ function engine_endpoint(
         callbacks::NamedTuple,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
-    plan = EndpointPlan(settings, game.pass!!, start, PositivePrecision(callbacks.accept_corrected))
-    # No local: the settings pick the tracer's type at run time, so only `landed_endpoint` infers it.
     problem = path_problem(game.pass!!, zero(payoff_gaps(start)), start, pass_work)
-    return landed_endpoint(plan_init(problem, plan), start, E(game.target_precision), plan, callbacks.keep_going, context)
+    accept = PositivePrecision(callbacks.accept_corrected)
+    # No `plan` local: the settings pick its type at run time, so only `landed_endpoint` infers it.
+    return landed_endpoint(problem, EndpointPlan(settings, game.pass!!, start, accept), start, E(game.target_precision), callbacks.keep_going, context)
 end
 
 """
-`trace_endpoint` behind a function barrier on `started` (`plan_init`): its `StepFailure` at `start`, or its landing at
-`target` (`landed_record!!`), checked. The settings pick the tracer's type at run time, so `started` is not inferred.
-Each step is logged (`LoggedSteps`).
+`trace_endpoint` of `problem` (`path_problem`) behind a function barrier on `plan`, whose type the settings pick at
+run time: its `StepFailure` at `start` (`plan_init`), or its landing at `target` (`landed_record!!`), checked. Each
+step is logged (`LoggedSteps`).
 """
 function landed_endpoint(
-        started::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}},
+        problem::PathFollowing.CurveProblem,
+        plan::EndpointPlan{<:Any, <:Any, E},
         start::AbstractVector{E},
         target::E,
-        plan::EndpointPlan{<:Any, <:Any, E},
         keep_going::Any,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
+    started = plan_init(problem, plan)
     is_error(started) && return Err(TraceFailure(unwrap_error(started), start, 0, zero(E), context))
     tracer, record = landed_record!!(nothing, unwrap(started), target, plan, keep_going, LoggedSteps())
     return traced_result(record, tracer.point, tracer.work.iterate, context)

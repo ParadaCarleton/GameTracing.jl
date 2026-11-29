@@ -29,6 +29,7 @@ using LazyBroadcast: lazy_broadcast
 using LinearAlgebra: LinearAlgebra
 using LinearSolve: LinearSolve
 using SciMLBase: SciMLBase
+using SciMLLogging: SciMLLogging
 using StaticArrays: StaticArrays, SArray, SMatrix, StaticArray, StaticVector, SVector, setindex
 
 export CurveProblem, PseudoArclength, Newton, StepControl, DeterminantSign, FixedWeights, StaticLU

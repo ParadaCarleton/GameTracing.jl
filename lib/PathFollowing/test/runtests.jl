@@ -310,6 +310,12 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test_throws ArgumentError init(problem, algorithm(E); first_step = floatmax(widen(E)))
     end
 
+    @testset "init of a mutable start infers one concrete Result, so its caller holds the tracer unboxed" begin
+        problem = CurveProblem(Fold(), E[-1, 1], E[1, -1])
+        # LinearSolve's cache took two verbosity types under `verbose = false`.
+        @inferred init(problem, algorithm(E); first_step = one(E) / 2)
+    end
+
     @testset "a point metric freezes at the start and at every accepted point, and the step uses it" begin
         metric = CountingMetric(Ref(0))
         settings = algorithm(E; metric, turn_metric = FixedWeights(ones(E, 2)))

@@ -58,6 +58,9 @@ export LogitGame,
     traced_result,
     branch_projection
 
+# Build an `EndpointPlan`'s accept from these: `PositivePrecision(AcceptAll())` is `trace_endpoint`'s default.
+public PositivePrecision, AcceptAll
+
 include("failure.jl")
 include("storage.jl")
 include("bordered.jl")

@@ -265,6 +265,10 @@ function accepting_plan(settings::PathFollowingSettings{E}, pass::Any, width::In
     return EndpointPlan(settings, pass, zeros(E, width + 1), GameTracing.PositivePrecision(GameTracing.AcceptAll()))
 end
 
+@testset "PositivePrecision and AcceptAll are public, so a caller builds an EndpointPlan's accept from them" begin
+    @test Base.ispublic(GameTracing, :PositivePrecision) && Base.ispublic(GameTracing, :AcceptAll)
+end
+
 """`endpoint_record!!` of `game` from `flat` under `plan`, as the `TraceResult` of `trace_endpoint` (`traced_result`)."""
 function recorded_result(game::LogitGame, flat::AbstractVector{E}, plan::EndpointPlan)::TraceResult{E} where {E <: Real}
     point, iterate, record = endpoint_record!!(game, flat, plan)

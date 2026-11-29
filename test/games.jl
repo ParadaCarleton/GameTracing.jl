@@ -12,10 +12,16 @@ const STEP_BUDGET = 100_000
 
 """A generator on a fresh seed, logged so a failing draw can be replayed with `Xoshiro(seed)`."""
 function fresh_rng()::Xoshiro
-    seed = rand(RandomDevice(), UInt)
+    seed = fresh_seed()
     @info "fresh draw" seed
     return Xoshiro(seed)
 end
+
+"""
+A fresh seed for `Xoshiro`. Bind it in a `@testset let seed = fresh_seed()` block: a failing test there prints it, so
+`Xoshiro(seed)` replays the draw.
+"""
+fresh_seed()::UInt = rand(RandomDevice(), UInt)
 
 """
 The dense operator `state_weight JᵀGJ + precision_weight e eᵀ` of the Fisher distance on displacements `[Δw; Δλ]` at

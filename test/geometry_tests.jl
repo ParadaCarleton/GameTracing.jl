@@ -15,21 +15,23 @@ using LinearAlgebra: dot
 end
 
 @testset "PALC's norm in each distance is the trace's own, on two-strategy and categorical games ($element)" for element in (Float32, widen(Float32))
-    rng = fresh_rng()
-    categorical = NormalFormGains((randn(rng, element, 3, 4), randn(rng, element, 3, 4)))
-    for (pass, width) in ((GAME, WIDTH), (categorical, logit_count(categorical))), geometry in every_geometry(element(3 // 10)), _ in 1:5
-        target = element(3)
-        palc = GameTracing.palc_geometry(geometry, pass, width, target)
-        point, displacement = [randn(rng, element, width); 3 * rand(rng, element)], randn(rng, element, width + 1)
-        GameTracing.BifurcationKit.reweight!(palc.dot, GameTracing.BifurcationKit.BorderedArray(point, last(point)))
-        # PALC's pin moves with the precision, so it repeats the displacement's last coordinate.
-        palc_square = palc.dot(displacement, displacement, last(displacement), last(displacement), palc.palc_state_weight)
-        if geometry.distance == FisherDistance
-            precision_weight = geometry.precision_term == LogPrecisionTerm ? inv(1 + last(point))^2 : inv(target)^2
-            operator = fisher_operator(GameTracing.logit_ranges(pass), point, geometry.state_weight, precision_weight)
-            @test palc_square ≈ dot(displacement, operator, displacement) rtol = sqrt(eps(element))
-        else
-            @test palc_square ≈ GameTracing.arclength_distance(zeros(element, width + 1), displacement, geometry, target)^2 rtol = sqrt(eps(element))
+    @testset let seed = fresh_seed()
+        rng = Xoshiro(seed)
+        categorical = NormalFormGains((randn(rng, element, 3, 4), randn(rng, element, 3, 4)))
+        for (pass, width) in ((GAME, WIDTH), (categorical, logit_count(categorical))), geometry in every_geometry(element(3 // 10)), _ in 1:5
+            target = element(3)
+            palc = GameTracing.palc_geometry(geometry, pass, width, target)
+            point, displacement = [randn(rng, element, width); 3 * rand(rng, element)], randn(rng, element, width + 1)
+            GameTracing.BifurcationKit.reweight!(palc.dot, GameTracing.BifurcationKit.BorderedArray(point, last(point)))
+            # PALC's pin moves with the precision, so it repeats the displacement's last coordinate.
+            palc_square = palc.dot(displacement, displacement, last(displacement), last(displacement), palc.palc_state_weight)
+            if geometry.distance == FisherDistance
+                precision_weight = geometry.precision_term == LogPrecisionTerm ? inv(1 + last(point))^2 : inv(target)^2
+                operator = fisher_operator(GameTracing.logit_ranges(pass), point, geometry.state_weight, precision_weight)
+                @test palc_square ≈ dot(displacement, operator, displacement) rtol = sqrt(eps(element))
+            else
+                @test palc_square ≈ GameTracing.arclength_distance(zeros(element, width + 1), displacement, geometry, target)^2 rtol = sqrt(eps(element))
+            end
         end
     end
 end
@@ -132,22 +134,24 @@ function reaches_reference(payoffs::Tuple, precision::Real, settings::Bifurcatio
 end
 
 @testset "every arm reaches the reference equilibrium on LogitNash's games, the overshot game and random games" begin
-    rng = fresh_rng()
-    random_games = [ntuple(_ -> 3 .* randn(rng, ntuple(_ -> 2, players)), players) for players in rand(rng, 2:4, 6)]
-    for (label, settings) in arm_variants(ARM_WEIGHTS)
-        for (name, payoffs) in pairs(LOGITNASH_GAMES)
-            if !(name in PITCHFORK_GAMES)
-                @test reaches_reference(payoffs, 4, settings)
+    @testset let seed = fresh_seed()
+        rng = Xoshiro(seed)
+        random_games = [ntuple(_ -> 3 .* randn(rng, ntuple(_ -> 2, players)), players) for players in rand(rng, 2:4, 6)]
+        for (label, settings) in arm_variants(ARM_WEIGHTS)
+            for (name, payoffs) in pairs(LOGITNASH_GAMES)
+                if !(name in PITCHFORK_GAMES)
+                    @test reaches_reference(payoffs, 4, settings)
+                end
             end
-        end
-        for precision in (3, 31 // 10)
-            @test reaches_reference(OVERSHOT_GAME, precision, settings)
-        end
-        for payoffs in random_games
-            reached = reaches_reference(payoffs, 3, settings)
-            @test reached
-            if !reached
-                @info "arm missed the reference" label payoffs
+            for precision in (3, 31 // 10)
+                @test reaches_reference(OVERSHOT_GAME, precision, settings)
+            end
+            for payoffs in random_games
+                reached = reaches_reference(payoffs, 3, settings)
+                @test reached
+                if !reached
+                    @info "arm missed the reference" label payoffs
+                end
             end
         end
     end
@@ -175,14 +179,20 @@ end
     end
 end
 
-@testset "the redraw restart's border row gives PALC's product with the old tangent, in every distance" begin
-    rng = fresh_rng()
-    for geometry in every_geometry(0.3f0), _ in 1:5
-        palc = GameTracing.palc_geometry(geometry, GAME, WIDTH, 3.0f0)
-        point = randn(rng, Float32, 3)
-        GameTracing.BifurcationKit.reweight!(palc.dot, GameTracing.BifurcationKit.BorderedArray(point, last(point)))
-        old_tangent, tangent = randn(rng, Float32, 3), randn(rng, Float32, 3)
-        border = GameTracing.palc_border(palc.dot, palc.palc_state_weight, old_tangent)
-        @test border' * tangent ≈ GameTracing.palc_product(palc.dot, palc.palc_state_weight, old_tangent, tangent) rtol = 1.0f-4
+@testset "the redraw restart's border row gives PALC's product with the old tangent, in every distance ($element)" for element in (Float32, widen(Float32))
+    @testset let seed = fresh_seed()
+        rng = Xoshiro(seed)
+        for geometry in every_geometry(element(3 // 10)), _ in 1:5
+            palc = GameTracing.palc_geometry(geometry, GAME, WIDTH, element(3))
+            point = randn(rng, element, WIDTH + 1)
+            GameTracing.BifurcationKit.reweight!(palc.dot, GameTracing.BifurcationKit.BorderedArray(point, last(point)))
+            old_tangent, tangent = randn(rng, element, WIDTH + 1), randn(rng, element, WIDTH + 1)
+            border = GameTracing.palc_border(palc.dot, palc.palc_state_weight, old_tangent)
+            product = GameTracing.palc_product(palc.dot, palc.palc_state_weight, old_tangent, tangent)
+            # Random tangents can be near orthogonal. Each side then errs by its path's bound (fisher_tests.jl):
+            # the border's by its terms `|b|ᵀ|τ|`, the product's by both PALC lengths.
+            lengths = sqrt(GameTracing.palc_product(palc.dot, palc.palc_state_weight, old_tangent, old_tangent) * GameTracing.palc_product(palc.dot, palc.palc_state_weight, tangent, tangent))
+            @test abs(border' * tangent - product) <= 64 * eps(element) * (2 * abs(product) + abs.(border)' * abs.(tangent) + lengths)
+        end
     end
 end

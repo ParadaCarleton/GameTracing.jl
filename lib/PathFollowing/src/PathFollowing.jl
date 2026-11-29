@@ -43,7 +43,7 @@ public stored, stored_view, StoredVector, TraceMemory
 # For a writer of one entry on any storage, a group array's included.
 public set_element!!
 # For a wrapper that runs a trace on whatever memory holds its start.
-public group_memory
+public group_memory, with_scratch
 # For wrappers that share its optional budgets.
 public checked_limit, limit_reached
 

@@ -168,6 +168,25 @@ function reset_memory!(memory::M)::M where {M <: GroupMemory}
 end
 
 """
+    with_scratch(work, memory, arguments...)
+
+`work(arguments...)`, with every array it takes from `memory` freed after it: lane 1 moves the cursor back, then every
+lane waits. `work` writes what it keeps into arrays taken before, and keeps no array it takes: it must return `nothing`,
+and must not store one anywhere, as the next `group_array` hands out its entries again. Scratch work nests. A `work` that leaves the cursor below where it found it, as `reset_memory!` does, throws.
+A `work` that throws leaves its arrays taken, as a GPU cannot catch: `reset_memory!` before the next trace frees them.
+"""
+function with_scratch(work::F, memory::GroupMemory, arguments::Vararg{Any, N})::Nothing where {F, N}
+    taken = memory.cursor[1]
+    work(arguments...)::Nothing
+    # Constant message: a GPU cannot build an interpolated one.
+    memory.cursor[1] >= taken || throw(ArgumentError("scratch work freed arrays taken before it"))
+    synchronize_lanes(memory.barrier)
+    memory.lane == 1 && (memory.cursor[1] = taken)
+    synchronize_lanes(memory.barrier)
+    return nothing
+end
+
+"""
     group_array(memory, E, dims)
 
 A new `GroupArray` of `E` (`memory`'s float type) and size `dims` from `memory`'s free entries; every lane takes the

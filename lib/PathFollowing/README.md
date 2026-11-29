@@ -68,7 +68,7 @@ A start in a workgroup's memory (`GroupVector`) runs one trace on a whole Kernel
 index and `GroupBarrier()`. Every lane then runs the same `init` and `step!!`. Each array write splits its entries
 over the lanes between two barriers. Write a group array through `@into!!`, `fill!` or `copyto!`; it has no `setindex!`,
 and an `@into!!` source must not overlap it. A `view` of a vector's run or a matrix's columns is a group array too. `GroupLU` gives lane `j` column `j` of each elimination. Group memory never
-frees an array: call `reset_memory!` before each trace. On the host or the CPU backend, use one lane and `LoneLane()`,
+frees an array by itself: call `reset_memory!` before each trace. `PathFollowing.with_scratch(work, memory, arguments...)` frees the arrays that `work` takes, which it must not keep. On the host or the CPU backend, use one lane and `LoneLane()`,
 because that backend runs no barrier outside a kernel's own body.
 On CUDA, launch the kernel on `CUDABackend(; always_inline = true)`. On an RTX 5050 with GPUCompiler 2.10, inlined
 device calls cut the tracer's local memory from about 80 KB to 1 to 4 KB per lane, and a correction ran 29 times faster at

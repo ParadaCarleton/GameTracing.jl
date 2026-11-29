@@ -275,6 +275,18 @@ end
 group_pass(pass::LinearGainPass)::LinearGainPass = pass
 group_pass(pass::Any)::HostedPass = HostedPass(pass)
 
+@testset "trace_start in group memory keeps only the start taken, and it equals the Vector start ($element)" for element in (Float32, widen(Float32))
+    for (; pass, width) in endpoint_cases(element)
+        hosted = group_pass(pass)
+        flat = group_flat(element, width, 2048)
+        work = GameTracing.pass_workspace(hosted, flat)
+        taken = flat.memory.cursor[1]
+        start = GameTracing.trace_start(LogitGame(hosted, one(element)), flat, work)
+        @test (Int(start.handle.offset), flat.memory.cursor[1]) == (taken, taken + width + 1)
+        @test collect(start) == GameTracing.trace_start(LogitGame(pass, one(element)), zeros(element, width), GameTracing.pass_workspace(pass, zeros(element, width)))
+    end
+end
+
 @testset "endpoint_record!! traces as trace_endpoint on Vector storage, and within the settle bound in group memory ($element)" for element in (Float32, widen(Float32))
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())

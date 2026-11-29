@@ -1,5 +1,5 @@
 using PathFollowing
-using PathFollowing: AcceptAll, factored_sign, metric_angle
+using PathFollowing: AcceptAll, factored_sign, metric_angle, with_scratch
 using Accessors: @reset
 using CommonSolve: init
 using ErrorTypes: is_error, unwrap, unwrap_error
@@ -75,6 +75,27 @@ end
 """A workgroup memory of one lane on the host, with room for `floats` floats of `E`: a lone lane needs no barrier."""
 function host_memory(::Type{E}; floats::Integer = 512)::GroupMemory where {E <: Real}
     return GroupMemory(zeros(E, floats), zeros(Int, 1), 1, 1, LoneLane())
+end
+
+"""Scratch work: take `count` entries of `E` from `memory`, and record the cursor after in `positions`."""
+function take_scratch(memory::GroupMemory, ::Type{E}, count::Integer, positions::Vector{Int})::Nothing where {E <: Real}
+    group_array(memory, E, (count,))
+    push!(positions, memory.cursor[1])
+    return nothing
+end
+
+"""Scratch work that takes one entry, runs `take_scratch` of two inside its own scratch, and records the cursor each time."""
+function nested_scratch(memory::GroupMemory, ::Type{E}, positions::Vector{Int})::Nothing where {E <: Real}
+    take_scratch(memory, E, 1, positions)
+    with_scratch(take_scratch, memory, memory, E, 2, positions)
+    push!(positions, memory.cursor[1])
+    return nothing
+end
+
+"""Scratch work that empties `memory`, and so frees the arrays taken before it."""
+function reset_scratch(memory::GroupMemory)::Nothing
+    reset_memory!(memory)
+    return nothing
 end
 
 """`γ_n = n u / (1 - n u)`, `u = eps(E) / 2`: the relative error bound of `n` rounded operations in `E` (Higham 2002, Lemma 3.1)."""
@@ -949,6 +970,18 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test PathFollowing.set_element!!(vector, 2, E(7)) === vector && collect(vector) == E[1, 7, 3]
         @test @into!!(vector .= 2 .* vector) === vector && collect(vector) == E[2, 14, 6]
         @test collect(fill!(vector, E(5))) == E[5, 5, 5] && collect(PathFollowing.unit!!(vector, 3)) == E[0, 0, 1]
+    end
+
+    @testset "with_scratch frees the arrays its work takes, nests, and refuses work that frees older arrays or returns one" begin
+        memory, positions = host_memory(E; floats = 8), Int[]
+        kept = group_array(memory, E, (4,))
+        @test isnothing(with_scratch(take_scratch, memory, memory, E, 3, positions)) && positions == [7] && memory.cursor == [4]
+        empty!(positions)
+        # The inner work's array goes first, then the outer work's.
+        @test isnothing(with_scratch(nested_scratch, memory, memory, E, positions)) && positions == [5, 7, 5] && memory.cursor == [4]
+        @test group_array(memory, E, (4,)).handle.offset == 4 && kept.handle.offset == 0
+        @test_throws "freed arrays taken before it" with_scratch(reset_scratch, memory, memory)
+        @test_throws TypeError with_scratch(group_array, host_memory(E), host_memory(E), E, (1,))
     end
 
     @testset "a group trace steps and lands only in the memory it started in, and lands as a Vector trace lands" begin

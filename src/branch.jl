@@ -1,6 +1,6 @@
 using BifurcationKit: BifurcationKit
 using LinearAlgebra: mul!
-using PathFollowing: @into!!, GroupMatrix, GroupVector
+using PathFollowing: @into!!, GroupMatrix, GroupVector, group_memory, with_scratch
 using StaticArrays: SMatrix, SVector, StaticMatrix, StaticVector, pop, push
 """
     LogitGame(pass!!, target_precision)
@@ -394,19 +394,9 @@ function branch_arrays(::StaticVector{W, E})::Tuple{StaticVector{W, E}, StaticMa
     return zeros(SVector{W, E}), zeros(SMatrix{W, W + 1, E})
 end
 
-"""`vector` with `entry` appended: a new mutable array, or a new static array. A group array takes it from its memory."""
+"""`vector` with `entry` appended: a new mutable array, or a new static array."""
 function appended(vector::AbstractVector{E}, entry::E)::AbstractVector{E} where {E <: Real}
     return [vector; entry]
-end
-
-function appended(vector::GroupVector{E}, entry::E)::GroupVector{E} where {E <: Real}
-    longer = similar(vector, length(vector) + 1)
-    return @into!! longer .= appended_entry.(axes(longer, 1), (vector,), entry)
-end
-
-"""Entry `index` of `vector` with `entry` appended."""
-function appended_entry(index::Integer, vector::AbstractVector{E}, entry::E)::E where {E <: Real}
-    return index <= length(vector) ? vector[index] : entry
 end
 
 function appended(vector::StaticVector{<:Any, E}, entry::E)::StaticVector{<:Any, E} where {E <: Real}
@@ -417,14 +407,26 @@ end
     trace_start(game, flat, pass_work)
 
 The branch's start `[w; 0]` at zero precision: the gaps `G(0, 0)` that the `flat` logits (all zero) face, from one
-pass on `game`'s work arrays `pass_work` (`pass_workspace`), in `flat`'s storage.
+pass on `game`'s work arrays `pass_work` (`pass_workspace`), in `flat`'s storage. In group memory the start alone
+stays taken: the pass's slopes are scratch (`with_scratch`).
 """
 function trace_start(game::LogitGame, flat::AbstractVector{E}, pass_work::Any)::AbstractVector{E} where {E <: Real}
     residual, jacobian = branch_arrays(flat)
-    point = appended(flat, zero(E))
-    residual, _, _, _ = branch_rows!!(residual, jacobian, zero(flat), pass_work, game, point)
-    # The residual at the flat start is `0 - G`.
-    return appended(@into!!(residual .= .-residual), zero(E))
+    _, gain, _, _ = run_pass!!(game.pass!!, pass_work, pass_blocks(residual, jacobian)..., flat, zero(E))
+    return appended(gain, zero(E))
+end
+
+function trace_start(game::LogitGame, flat::GroupVector{E}, pass_work::Any)::GroupVector{E} where {E <: Real}
+    start = fill!(similar(flat, length(flat) + 1), zero(E))
+    with_scratch(start_gaps!, group_memory(flat), view(start, eachindex(flat)), game, flat, pass_work)
+    return start
+end
+
+"""`G(0, 0)` of `game` into `gaps`, from one pass at the `flat` logits; its slopes go into new arrays of `flat`'s storage."""
+function start_gaps!(gaps::AbstractVector{E}, game::LogitGame, flat::AbstractVector{E}, pass_work::Any)::Nothing where {E <: Real}
+    width = length(flat)
+    run_pass!!(game.pass!!, pass_work, gaps, similar(flat, width, width), similar(flat), flat, zero(E))
+    return nothing
 end
 
 """

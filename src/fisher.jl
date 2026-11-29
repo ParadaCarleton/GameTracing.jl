@@ -334,21 +334,28 @@ function PathFollowing.frozen_metric(
     return PathFollowing.freeze_metric!!(frozen, point)
 end
 
-# One write per buffer: each entry reads its own player's normalizer, so a group array takes each between two barriers.
+# Each player's normalizer once for its probabilities, a run that a group array takes between two barriers (`set_run!!`).
 function PathFollowing.freeze_metric!!(frozen::F, point::AbstractVector{E})::F where {E <: Real, F <: FrozenFisher{<:FisherMetric, E}}
     (; metric) = frozen
     (; ranges) = metric
     copied = @into!! frozen.point .= point
-    probabilities = @into!! frozen.probabilities .= strategy_probability.((point,), (ranges,), axes(frozen.probabilities, 1))
+    probabilities = frozen.probabilities
+    for range in ranges
+        probabilities = set_run!!(probabilities, NormalizedProbability(point, log_normalizer(point, range)), range)
+    end
     references = @into!! frozen.references .= reference_probability.((point,), (ranges,), axes(frozen.references, 1))
     root = @into!! frozen.root .= precision_dot_root(metric, last(point))
     return F(metric, copied, probabilities, references, frozen.state_weight, frozen.palc_state_weight, root)
 end
 
-"""The probability of logit `index`'s strategy at a point `[w; λ]`, its player's range in `ranges` (`player_range`)."""
-function strategy_probability(point::AbstractVector{E}, ranges::Any, index::Integer)::E where {E <: Real}
-    range = player_range(ranges, index)
-    return exp(log_probability(point, index, log_normalizer(point, range)))
+"""A player's strategy probabilities at a point `[w; λ]` by logit index, from its `log_normalizer` `normalizer`."""
+struct NormalizedProbability{V <: AbstractVector, E <: Real}
+    point::V
+    normalizer::Tuple{Int, E}
+end
+
+function (probability::NormalizedProbability{<:AbstractVector, E})(index::Integer)::E where {E <: Real}
+    return exp(log_probability(probability.point, index, probability.normalizer))
 end
 
 """The probability of player `player`'s reference strategy at a point `[w; λ]`, its range `ranges[player]`."""

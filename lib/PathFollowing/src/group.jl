@@ -208,19 +208,28 @@ function entry_run(array::GroupArray{E, <:Any, M}, first_entry::Integer, dims::D
     return GroupArray{E, N, M}(array.memory, GroupHandle{E, N}(Int32(array.handle.offset + first_entry - 1), map(Int32, dims)))
 end
 
-"""A run of `vector`'s entries, as a `GroupVector`: contiguous, so `@into!!` and `set_element!!` write it."""
+"""
+A run of `vector`'s entries, as a `GroupVector`: contiguous, so `@into!!` and `set_element!!` write it. Entries
+outside `vector` throw a `BoundsError`, as `Base.view` does; an empty run passes anywhere.
+"""
 function Base.view(vector::GroupVector, entries::AbstractUnitRange{<:Integer})::GroupVector
-    return entry_run(vector, first(entries), (length(entries),))
+    checkbounds(vector, entries)
+    return entry_run(vector, isempty(entries) ? 1 : first(entries), (length(entries),))
 end
 
-"""Columns `columns` of `matrix`, as a `GroupMatrix`: column major, so they lie in one run of its entries."""
+"""
+Columns `columns` of `matrix`, as a `GroupMatrix`: column major, so they lie in one run of its entries. Columns
+outside `matrix` throw a `BoundsError` before any offset arithmetic, so no offset overflows.
+"""
 function Base.view(matrix::GroupMatrix, ::Colon, columns::AbstractUnitRange{<:Integer})::GroupMatrix
+    checkbounds(matrix, :, columns)
     rows = size(matrix, 1)
-    return entry_run(matrix, (first(columns) - 1) * rows + 1, (rows, length(columns)))
+    return entry_run(matrix, isempty(columns) ? 1 : (first(columns) - 1) * rows + 1, (rows, length(columns)))
 end
 
-"""Column `column` of `matrix`, as a `GroupVector`."""
+"""Column `column` of `matrix`, as a `GroupVector`; a column outside `matrix` throws a `BoundsError`."""
 function Base.view(matrix::GroupMatrix, ::Colon, column::Integer)::GroupVector
+    checkbounds(matrix, :, column)
     rows = size(matrix, 1)
     return entry_run(matrix, (column - 1) * rows + 1, (rows,))
 end

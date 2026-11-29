@@ -1015,9 +1015,15 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test grouped isa GroupMatrix{E, typeof(memory)} && grouped == matrix
         @test view(grouped, :, 2:2) isa GroupMatrix{E} && collect(view(grouped, :, 2:2)) == E[8 4]'
         @test view(grouped, :, 1) isa GroupVector{E} && collect(view(grouped, :, 1)) == E[1, 7]
-        @test_throws "lies inside it" view(vector, 0:1)
-        @test_throws "lies inside it" view(vector, 4:5)
-        @test_throws "lies inside it" view(grouped, :, 3)
+        @test_throws BoundsError view(vector, 0:1)
+        @test_throws BoundsError view(vector, 4:5)
+        @test_throws BoundsError view(grouped, :, 3)
+        @test_throws BoundsError view(grouped, :, 2:3)
+        # A matrix of no rows has no column 99, and a huge negative column would overflow the offset.
+        @test_throws BoundsError view(PathFollowing.entry_run(vector, 1, (0, 2)), :, 99)
+        @test_throws BoundsError view(grouped, :, typemin(Int) + 1)
+        @test size(view(grouped, :, 5:4)) == (2, 0)
+        @test_throws "lies inside it" PathFollowing.entry_run(vector, 4, (2,))
     end
 
     @testset "a group memory refuses a lane outside its group, LoneLane() for several lanes, and a cursor not of one entry" begin

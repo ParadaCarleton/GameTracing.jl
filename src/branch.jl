@@ -89,21 +89,6 @@ Base.@propagate_inbounds function Base.getindex(ranges::EqualRanges, player::Int
     return ((player - 1) * ranges.logits + 1):(player * ranges.logits)
 end
 
-"""The range of `ranges` (`logit_ranges`) that holds logit `index`; a logit outside them throws an `ArgumentError`."""
-function player_range(ranges::Any, index::Integer)::UnitRange{Int}
-    for range in ranges
-        index in range && return range
-    end
-    # Constant message: a GPU cannot build an interpolated one.
-    throw(ArgumentError("the logit lies in no player's range"))
-end
-
-function player_range(ranges::EqualRanges, index::Integer)::UnitRange{Int}
-    # Before the division: no logit lies in players of no logits.
-    1 <= index <= ranges.players * ranges.logits || throw(ArgumentError("the logit lies in no player's range"))
-    return ranges[cld(index, ranges.logits)]
-end
-
 """
     gap_bound(pass!!)
 

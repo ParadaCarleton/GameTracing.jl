@@ -814,6 +814,15 @@ function random_linear_pass(rng::AbstractRNG, width::Integer, ::Type{E})::Linear
 end
 
 """
+Whether the `PrecisionExhausted` failure `failure` of a trace that ended at `point = [w; λ]` holds the endpoint check's
+own iterate: pinned at the endpoint's precision, and moved off `point` by the nonzero correction it records.
+"""
+function stalls_off_endpoint(failure::GameTracing.TraceFailure, point::AbstractVector{<:Real})::Bool
+    (; stall) = failure.cause
+    return stall.correction > 0 && last(stall.iterate) == last(point) && stall.iterate[begin:(end - 1)] != point[begin:(end - 1)]
+end
+
+"""
     random_swap(seed)
 
 `(; swap, reference_before, reference_after)`: a random 3-player game from seed `seed` whose payoffs move by about 0.05

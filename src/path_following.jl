@@ -557,11 +557,14 @@ end
 What a trace of `pass!!`'s games from starts like `start = [w; λ]` needs from `settings`: the `algorithm`
 (`path_algorithm`, its corrected points judged by `accept`), the `step_metric` and `max_step` of the first step
 (`opening_step`), the step budget `max_steps`, and the endpoint check's `tolerance` and `ulps` (`endpoint_check!!`).
+It serves only games of the `ranges` (`logit_ranges`) and `width` logits of `pass!!` and `start`.
 A Fisher step metric over isbits ranges (`EqualRanges`), an isbits `accept` and `PathFollowing.GroupLU()` make it
 isbits, so a GPU kernel takes it. Its type then holds no player count, so one compile serves every count.
 """
-struct EndpointPlan{A <: PathFollowing.PseudoArclength, E <: Real}
+struct EndpointPlan{A <: PathFollowing.PseudoArclength, R, E <: Real}
     algorithm::A
+    ranges::R
+    width::Int
     step_metric::TraceGeometry{E}
     max_step::E
     max_steps::Int
@@ -571,15 +574,24 @@ end
 
 function EndpointPlan(settings::PathFollowingSettings{E}, pass!!::Any, start::AbstractVector{E}, accept::PositivePrecision)::EndpointPlan where {E <: Real}
     return EndpointPlan(
-        path_algorithm(settings, pass!!, start, accept), settings.step_metric, settings.max_step, settings.max_steps,
-        settings.endpoint_tolerance, settings.endpoint_ulps,
+        path_algorithm(settings, pass!!, start, accept), logit_ranges(pass!!), length(start) - 1, settings.step_metric,
+        settings.max_step, settings.max_steps, settings.endpoint_tolerance, settings.endpoint_ulps,
     )
+end
+
+"""
+Whether `plan` (`EndpointPlan`) serves games of `pass!!` from the logits `flat`: the same width and the same ranges in
+order, in a tuple or a vector. The plan reads the pass through these alone.
+"""
+function plan_serves(plan::EndpointPlan, pass!!::Any, flat::AbstractVector)::Bool
+    ranges = logit_ranges(pass!!)
+    return length(flat) == plan.width && length(ranges) == length(plan.ranges) && all(splat(==), zip(ranges, plan.ranges))
 end
 
 """PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan`), its first step `opening_step`'s."""
 function plan_init(
         problem::PathFollowing.CurveProblem,
-        plan::EndpointPlan{<:Any, E},
+        plan::EndpointPlan{<:Any, <:Any, E},
     )::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}} where {E <: Real}
     first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
     return CommonSolve.init(problem, plan.algorithm; first_step)
@@ -653,7 +665,7 @@ function landed_record!!(
         memory::PathFollowing.TraceMemory,
         tracer::T,
         precision::E,
-        plan::EndpointPlan{<:Any, E},
+        plan::EndpointPlan{<:Any, <:Any, E},
         keep_going::Any,
         report::Union{LoggedSteps, QuietSteps},
     )::Tuple{T, EndpointRecord{E}} where {E <: Real, T <: PathFollowing.Tracer{E}}
@@ -671,13 +683,16 @@ check's iterate, and the `EndpointRecord`. `flat` holds the zero logits in the t
 traces in its group memory, on every lane of a workgroup (PathFollowing's `GroupMemory`); reset the memory before it
 takes `flat`. The arrays returned lie in that memory. The trace logs nothing and allocates nothing, so a GPU workgroup
 runs it. A start that is not finite gives `NotFiniteGaps()`, and a zero target `Landed` at the start with no step.
-`traced_result` gives the `TraceResult` that `trace_endpoint` returns.
+`traced_result` gives the `TraceResult` that `trace_endpoint` returns. A plan made for other logit ranges or another
+width throws an `ArgumentError` (`plan_serves`).
 """
 function endpoint_record!!(
         game::LogitGame,
         flat::AbstractVector{E},
-        plan::EndpointPlan{<:Any, E},
+        plan::EndpointPlan{<:Any, <:Any, E},
     )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}} where {E <: Real}
+    # Constant message: a GPU cannot build an interpolated one.
+    plan_serves(plan, game.pass!!, flat) || throw(ArgumentError("the plan serves games of other logit ranges or width"))
     pass_work = pass_workspace(game.pass!!, flat)
     start = trace_start(game, flat, pass_work)
     all(isfinite, start) || return start, start, EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E))
@@ -771,8 +786,9 @@ function engine_endpoint(
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
     plan = EndpointPlan(settings, game.pass!!, start, PositivePrecision(callbacks.accept_corrected))
-    started = plan_init(path_problem(game.pass!!, zero(payoff_gaps(start)), start, pass_work), plan)
-    return landed_endpoint(started, start, E(game.target_precision), plan, callbacks.keep_going, context)
+    # No local: the settings pick the tracer's type at run time, so only `landed_endpoint` infers it.
+    problem = path_problem(game.pass!!, zero(payoff_gaps(start)), start, pass_work)
+    return landed_endpoint(plan_init(problem, plan), start, E(game.target_precision), plan, callbacks.keep_going, context)
 end
 
 """
@@ -784,7 +800,7 @@ function landed_endpoint(
         started::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}},
         start::AbstractVector{E},
         target::E,
-        plan::EndpointPlan{<:Any, E},
+        plan::EndpointPlan{<:Any, <:Any, E},
         keep_going::Any,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}

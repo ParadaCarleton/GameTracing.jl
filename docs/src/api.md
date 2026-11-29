@@ -10,4 +10,5 @@ Moshi keeps the docstring of each failure sum in its own module. This block list
 ```@docs
 GameTracing.TraceCause
 GameTracing.EngineRecord
+GameTracing.EndpointStop
 ```

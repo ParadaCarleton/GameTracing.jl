@@ -163,6 +163,16 @@ end
 GameTracing.gap_bound(wrapper::MisrangedGains)::Real = GameTracing.gap_bound(wrapper.pass)
 GameTracing.logit_ranges(::MisrangedGains)::Tuple{UnitRange{Int}} = (1:1,)
 
+"""`pass`'s game of `width` logits under a type that gives them all to one player."""
+struct PooledGains{P}
+    pass::P
+    width::Int
+end
+
+(wrapper::PooledGains)(arguments::Any...)::Tuple = wrapper.pass(arguments...)
+GameTracing.gap_bound(wrapper::PooledGains)::Real = GameTracing.gap_bound(wrapper.pass)
+GameTracing.logit_ranges(wrapper::PooledGains)::Tuple{UnitRange{Int}} = (1:(wrapper.width),)
+
 @testset "a pass without logit_ranges cannot trace on PathFollowing, as every corrector measure reads them ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, step_metric = TraceGeometry{element}(; distance = SummedDistance))
@@ -317,33 +327,75 @@ end
     plans = [accepting_plan(grouped, random_linear_pass(Xoshiro(width), width, element), width) for width in 1:16]
     @test all(isbits, plans)
     @test allequal(typeof.(plans))
+    # A plan serves only games of its width and ranges, in any container: a tuple `(1:1,)` serves as `EqualRanges(1, 1)`.
+    @test GameTracing.plan_serves(plans[1], ThresholdPass(element(1 // 2), element(1 // 2)), zeros(element, 1))
+    three = random_linear_pass(Xoshiro(3), 3, element)
+    @test_throws "other logit ranges or width" endpoint_record!!(LogitGame(three, element(2)), group_flat(element, 3, 2048), plans[2])
+    @test_throws "other logit ranges or width" endpoint_record!!(LogitGame(three, element(2)), group_flat(element, 2, 2048), plans[3])
+    # One player of three logits has the width of three players of one, and other ranges.
+    pooled = LogitGame(PooledGains(three, 3), element(2))
+    @test_throws "other logit ranges or width" endpoint_record!!(pooled, zeros(element, 3), accepting_plan(grouped, three, 3))
 end
 
 # One trace per one-lane workgroup, on the CPU backend: the arithmetic of a GPU trace, with no barrier to run.
-@kernel function endpoint_kernel!(points::AbstractMatrix{E}, records::AbstractVector, game::LogitGame, plan::EndpointPlan) where {E}
+@kernel function endpoint_kernel!(points::AbstractMatrix{E}, iterates::AbstractMatrix{E}, records::AbstractVector, game::LogitGame, plan::EndpointPlan) where {E}
     floats = @localmem E (512,)
     cursor = @localmem Int (1,)
-    memory = reset_memory!(GroupMemory(floats, cursor, @index(Local, Linear), prod(@groupsize()), LoneLane()))
+    # Each index on its own line: on the CPU, KernelAbstractions 0.9.36 gives no nested `@index` its work item.
+    lane = @index(Local, Linear)
     trace = @index(Group, Linear)
-    point, _, record = endpoint_record!!(game, fill!(group_array(memory, E, (size(points, 1) - 1,)), zero(E)), plan)
+    memory = reset_memory!(GroupMemory(floats, cursor, lane, prod(@groupsize()), LoneLane()))
+    point, iterate, record = endpoint_record!!(game, fill!(group_array(memory, E, (size(points, 1) - 1,)), zero(E)), plan)
     copyto!(view(points, :, trace), point)
+    copyto!(view(iterates, :, trace), iterate)
     records[trace] = record
+end
+
+"""
+Each of `traces` traces of `game` under `plan` by `kernel`, `endpoint_kernel!` of one-lane groups on the CPU backend:
+its point and `TraceResult`. The testsets build `kernel`, as fatou's call-arity reads a `@kernel` as a plain function.
+"""
+function kernel_results(
+        kernel::KernelAbstractions.Kernel, game::LogitGame, plan::EndpointPlan, width::Integer, traces::Integer, ::Type{E},
+    )::Vector where {E <: Real}
+    points, iterates = fill(E(NaN32), width + 1, traces), fill(E(NaN32), width + 1, traces)
+    records = Vector{EndpointRecord{E}}(undef, traces)
+    kernel(points, iterates, records, game, plan; ndrange = traces)
+    KernelAbstractions.synchronize(KernelAbstractions.get_backend(points))
+    return [(points[:, trace], traced_result(records[trace], points[:, trace], iterates[:, trace], (;))) for trace in 1:traces]
 end
 
 @testset "a CPU-backend kernel of one-lane workgroups lands each game where trace_endpoint does ($element)" for element in (Float32, widen(Float32))
     grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
-    backend = KernelAbstractions.CPU()
+    kernel = endpoint_kernel!(KernelAbstractions.CPU(), 1)
     for (; pass, width, target) in endpoint_cases(element)[1:2]
         hosted = group_pass(pass)
-        points, records = fill(element(NaN), width + 1, 2), Vector{EndpointRecord{element}}(undef, 2)
-        endpoint_kernel!(backend, 1)(points, records, LogitGame(hosted, target), accepting_plan(grouped, hosted, width); ndrange = 2)
-        KernelAbstractions.synchronize(backend)
         reference = unwrap(trace_endpoint(LogitGame(pass, target), width, PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
-        for trace in 1:2
-            landed = unwrap(traced_result(records[trace], points[:, trace], points[:, trace], (;)))
-            @test maximum(abs, landed.logits .- reference.logits) <= settle_bound(grouped.distance, pass, reference.logits)
+        for (_, result) in kernel_results(kernel, LogitGame(hosted, target), accepting_plan(grouped, hosted, width), width, 2, element)
+            @test maximum(abs, unwrap(result).logits .- reference.logits) <= settle_bound(grouped.distance, pass, reference.logits)
         end
     end
+end
+
+@testset "a CPU-backend kernel's unsettled endpoint check reports its own iterate ($element)" for element in (Float32, widen(Float32))
+    # No tolerance and no ulps: a check lands only where its correction moves nothing.
+    strict = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU(), endpoint_tolerance = 0, endpoint_ulps = 0)
+    kernel, unsettled = endpoint_kernel!(KernelAbstractions.CPU(), 1), 0
+    for width in 2:7
+        pass = random_linear_pass(Xoshiro(width), width, element)
+        (point, result), = kernel_results(kernel, LogitGame(pass, element(4)), accepting_plan(strict, pass, width), width, 1, element)
+        if is_error(result)
+            # The failure holds the check's iterate, whose move from the endpoint is the correction it records.
+            unsettled += 1
+            failure = unwrap_error(result)
+            @test stalls_off_endpoint(failure, point)
+            moved = GameTracing.log_probability_change(point, failure.cause.stall.iterate, GameTracing.logit_ranges(pass))
+            @test isapprox(moved, failure.cause.stall.correction; rtol = sqrt(eps(element)))
+        else
+            @test iszero(unwrap(result).logit_accuracy)
+        end
+    end
+    @test unsettled >= 3
 end
 
 @testset "EqualRanges tiles its players' logits in order" begin

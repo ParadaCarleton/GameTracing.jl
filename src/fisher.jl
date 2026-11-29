@@ -36,7 +36,7 @@ function log_normalizer(point::AbstractVector{E}, range::UnitRange{Int})::Tuple{
 end
 
 """A player's pivot at a point `[w; λ]`, its logits in `range`: the first largest gap, or 0 for its reference (`log_normalizer`)."""
-function strategy_pivot(point::AbstractVector{E}, range::UnitRange{Int})::Int where {E <: Real}
+function strategy_pivot(point::AbstractVector{E}, range::UnitRange{Int})::Integer where {E <: Real}
     pivot, direction = 0, sign(last(point))
     for index in range
         if direction * point[index] > direction * strategy_gap(point, pivot)
@@ -334,21 +334,22 @@ function PathFollowing.frozen_metric(
     return PathFollowing.freeze_metric!!(frozen, point)
 end
 
-# Each player's normalizer once for its probabilities, a run that a group array takes between two barriers (`set_run!!`).
+# Each player's normalizer once, for its run of probabilities and its reference: a group array takes each write between
+# two barriers (`set_run!!`, `set_entry!!`).
 function PathFollowing.freeze_metric!!(frozen::F, point::AbstractVector{E})::F where {E <: Real, F <: FrozenFisher{<:FisherMetric, E}}
     (; metric) = frozen
-    (; ranges) = metric
     copied = @into!! frozen.point .= point
-    probabilities = frozen.probabilities
-    for range in ranges
-        probabilities = set_run!!(probabilities, NormalizedProbability(point, log_normalizer(point, range)), range)
+    probabilities, references = frozen.probabilities, frozen.references
+    for (player, range) in enumerate(metric.ranges)
+        probability = NormalizedProbability(point, log_normalizer(point, range))
+        probabilities = set_run!!(probabilities, probability, range)
+        references = set_entry!!(references, probability(0), player)
     end
-    references = @into!! frozen.references .= reference_probability.((point,), (ranges,), axes(frozen.references, 1))
     root = @into!! frozen.root .= precision_dot_root(metric, last(point))
     return F(metric, copied, probabilities, references, frozen.state_weight, frozen.palc_state_weight, root)
 end
 
-"""A player's strategy probabilities at a point `[w; λ]` by logit index, from its `log_normalizer` `normalizer`."""
+"""A player's strategy probabilities at a point `[w; λ]` by logit index (0 for its reference), from its `log_normalizer`."""
 struct NormalizedProbability{V <: AbstractVector, E <: Real}
     point::V
     normalizer::Tuple{Int, E}
@@ -358,19 +359,16 @@ function (probability::NormalizedProbability{<:AbstractVector, E})(index::Intege
     return exp(log_probability(probability.point, index, probability.normalizer))
 end
 
-"""The probability of player `player`'s reference strategy at a point `[w; λ]`, its range `ranges[player]`."""
-function reference_probability(point::AbstractVector{E}, ranges::Any, player::Integer)::E where {E <: Real}
-    return exp(log_probability(point, 0, log_normalizer(point, ranges[player])))
+function PathFollowing.stored(frozen::FrozenFisher{M, E})::FrozenFisher{M, E} where {M <: FisherMetric, E <: Real}
+    return stored_fisher(PathFollowing.stored, frozen)
 end
 
-PathFollowing.stored(frozen::FrozenFisher)::FrozenFisher = stored_fisher(PathFollowing.stored, frozen)
-
-function PathFollowing.stored_view(memory::PathFollowing.GroupMemory, frozen::FrozenFisher)::FrozenFisher
+function PathFollowing.stored_view(memory::PathFollowing.GroupMemory, frozen::FrozenFisher{M, E})::FrozenFisher{M, E} where {M <: FisherMetric, E <: Real}
     return stored_fisher(Base.Fix1(PathFollowing.stored_view, memory), frozen)
 end
 
 """`frozen` with `convert` applied to each buffer: their handles (`stored`), or their views (`stored_view`)."""
-function stored_fisher(convert::Any, frozen::FrozenFisher)::FrozenFisher
+function stored_fisher(convert::Any, frozen::FrozenFisher{M, E})::FrozenFisher{M, E} where {M <: FisherMetric, E <: Real}
     (; metric, point, probabilities, references, state_weight, palc_state_weight, root) = frozen
     return FrozenFisher(metric, convert(point), convert(probabilities), convert(references), state_weight, palc_state_weight, convert(root))
 end

@@ -2,11 +2,12 @@
 # `trace_endpoint` does, with no device allocation or recursion. Timings give µs per correction. Run with
 # `--project=test/cuda`; `timing` runs the timings only.
 using GameTracing
-using GameTracing: EndpointPlan, EndpointRecord, endpoint_record!!, traced_result
+using GameTracing: EndpointPlan, EndpointRecord, EndpointStop, endpoint_record!!, traced_result
 using CUDA: CUDA, CUDABackend, CuArray
-using ErrorTypes: is_error, unwrap
+using ErrorTypes: is_error, unwrap, unwrap_error
 using GPUCompiler: GPUCompiler
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
+using Moshi.Data: isa_variant
 using PathFollowing: PathFollowing, GroupBarrier, GroupLU, GroupMemory, LoneLane, group_array, reset_memory!
 using Printf: @printf, @sprintf
 using Random: Xoshiro
@@ -34,27 +35,30 @@ const TARGET = 4
 
 # One game per workgroup, every lane of the group tracing it in the group's shared memory.
 # KernelAbstractions hoists `@localmem` above the body, so the element type comes from the `where` clause.
-@kernel function endpoint_kernel!(points::AbstractMatrix{E}, records, interactions, stand_alones, widths, plans, target) where {E}
+@kernel function endpoint_kernel!(points::AbstractMatrix{E}, iterates, records, interactions, stand_alones, widths, plans, target) where {E}
     floats = @localmem E (FLOATS,)
     cursor = @localmem Int (1,)
-    memory = GroupMemory(floats, cursor, @index(Local, Linear), prod(@groupsize()), GroupBarrier())
+    lane = @index(Local, Linear)
     game = @index(Group, Linear)
-    device_endpoint!(view(points, :, game), records, memory, game, interactions, stand_alones, widths[game], plans, target)
+    memory = GroupMemory(floats, cursor, lane, prod(@groupsize()), GroupBarrier())
+    outputs = (view(points, :, game), view(iterates, :, game))
+    device_endpoint!(outputs, records, memory, game, interactions, stand_alones, widths[game], plans, target)
 end
 
 """
 Game `game` of `interactions` and `stand_alones` in its first `width` players, traced to `target` in group `memory`
-under `plans[width]` (`endpoint_record!!`). The lanes split writing its point into `point`; lane 1 writes its record.
+under `plans[width]` (`endpoint_record!!`). The lanes split writing its point and the endpoint check's iterate into
+`outputs`; lane 1 writes its record.
 """
 function device_endpoint!(
-        point::AbstractVector{E}, records::AbstractVector, memory::GroupMemory, game::Integer, interactions::AbstractArray{E, 3},
-        stand_alones::AbstractMatrix{E}, width::Integer, plans::AbstractVector, target::E,
+        outputs::NTuple{2, AbstractVector{E}}, records::AbstractVector, memory::GroupMemory, game::Integer,
+        interactions::AbstractArray{E, 3}, stand_alones::AbstractMatrix{E}, width::Integer, plans::AbstractVector, target::E,
     )::Nothing where {E <: Real}
     reset_memory!(memory)
     pass = LinearGainPass(view(interactions, 1:width, 1:width, game), view(stand_alones, 1:width, game))
-    landed, _, record = endpoint_record!!(LogitGame(pass, target), fill!(group_array(memory, E, (width,)), zero(E)), plans[width])
+    landed, iterate, record = endpoint_record!!(LogitGame(pass, target), fill!(group_array(memory, E, (width,)), zero(E)), plans[width])
     for entry in memory.lane:memory.lanes:(width + 1)
-        point[entry] = landed[entry]
+        first(outputs)[entry], last(outputs)[entry] = landed[entry], iterate[entry]
     end
     if memory.lane == 1
         records[game] = record
@@ -82,41 +86,46 @@ function width_plans(settings::PathFollowingSettings{E})::Vector{<:EndpointPlan}
     return plans
 end
 
-"""The kernel's arguments for the games of `widths` (`padded_games`): device points, records, games, widths, plans and target."""
-function endpoint_arguments(games::NamedTuple, widths::AbstractVector{Int}, plans::CuArray, target::E)::Tuple where {E <: Real}
-    points, records = CuArray(fill(E(NaN), MAX_WIDTH + 1, length(widths))), CuArray{EndpointRecord{E}}(undef, length(widths))
-    return (points, records, CuArray(games.interactions), CuArray(games.stand_alones), CuArray(collect(widths)), plans, target)
+"""
+The kernel's arguments for the games of `widths` (`padded_games`), in its order: device points, iterates and records,
+the games, their widths, the plans and the target.
+"""
+function endpoint_arguments(games::NamedTuple, widths::AbstractVector{Int}, plans::CuArray, target::E)::NamedTuple where {E <: Real}
+    points, iterates = (CuArray(fill(E(NaN32), MAX_WIDTH + 1, length(widths))) for _ in 1:2)
+    records = CuArray{EndpointRecord{E}}(undef, length(widths))
+    interactions, stand_alones = CuArray(games.interactions), CuArray(games.stand_alones)
+    return (; points, iterates, records, interactions, stand_alones, widths = CuArray(collect(widths)), plans, target)
 end
 
-"""Each game's `TraceResult` from the points and records of `arguments` (`endpoint_arguments`), after a launch."""
-function device_results(arguments::Tuple, widths::AbstractVector{Int})::Vector
-    points, records = Array(arguments[1]), Array(arguments[2])
-    return [traced_result(records[game], points[1:(width + 1), game], points[1:(width + 1), game], (;)) for (game, width) in enumerate(widths)]
+"""Each game's `TraceResult` from the points, iterates and records of `arguments` (`endpoint_arguments`), after a launch."""
+function device_results(arguments::NamedTuple, widths::AbstractVector{Int})::Vector
+    points, iterates, records = Array(arguments.points), Array(arguments.iterates), Array(arguments.records)
+    return [traced_result(records[game], points[1:(width + 1), game], iterates[1:(width + 1), game], (;)) for (game, width) in enumerate(widths)]
 end
 
 # The configuration PathFollowing's README tells users to launch on.
 backend = CUDABackend(; always_inline = true)
 println(CUDA.name(CUDA.device()), ", CUDA ", CUDA.runtime_version(), ", CUDA.jl ", pkgversion(CUDA), ", GPUCompiler ", pkgversion(GPUCompiler))
-launched(arguments::Tuple, lanes::Integer)::Function =
-    () -> endpoint_kernel!(backend)(arguments...; ndrange = lanes * length(arguments[5]), workgroupsize = lanes)
+launched(arguments::NamedTuple, lanes::Integer)::Function =
+    () -> endpoint_kernel!(backend)(arguments...; ndrange = lanes * length(arguments.widths), workgroupsize = lanes)
 
 checks_chosen = isempty(ARGS)
-for E in (Float32, Float64)
+for element in (Float32, widen(Float32))
     checks_chosen || break
-    grouped = PathFollowingSettings{E}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
-    plain = PathFollowingSettings{E}(; max_steps = STEP_BUDGET)
+    grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     plans = CuArray(width_plans(grouped))
-    @testset "CUDA $E: one compile lands games of 1 to $MAX_WIDTH players where trace_endpoint does, with no device allocation or recursion" begin
+    @testset "CUDA $element: one compile lands games of 1 to $MAX_WIDTH players where trace_endpoint does, with no device allocation or recursion" begin
         # One lane on the host first: a trace past `FLOATS` throws here, where a GPU reports only a bad address.
-        widest = random_linear_pass(Xoshiro(0), MAX_WIDTH, E)
-        memory = reset_memory!(GroupMemory(zeros(E, FLOATS), zeros(Int, 1), 1, 1, LoneLane()))
-        endpoint_record!!(LogitGame(widest, E(TARGET)), fill!(group_array(memory, E, (MAX_WIDTH,)), zero(E)), width_plans(grouped)[MAX_WIDTH])
+        widest = random_linear_pass(Xoshiro(0), MAX_WIDTH, element)
+        memory = reset_memory!(GroupMemory(zeros(element, FLOATS), zeros(Int, 1), 1, 1, LoneLane()))
+        endpoint_record!!(LogitGame(widest, element(TARGET)), fill!(group_array(memory, element, (MAX_WIDTH,)), zero(element)), width_plans(grouped)[MAX_WIDTH])
         println("host, $MAX_WIDTH players: $(memory.cursor[1]) of $FLOATS floats")
         widths = repeat(1:MAX_WIDTH, 4)
-        games = padded_games(E, widths, 1)
-        references = [unwrap(trace_endpoint(LogitGame(pass, E(TARGET)), width, plain)) for (pass, width) in zip(games.passes, widths)]
+        games = padded_games(element, widths, 1)
+        references = [unwrap(trace_endpoint(LogitGame(pass, element(TARGET)), width, plain)) for (pass, width) in zip(games.passes, widths)]
         for lanes in (32, 256)
-            arguments = endpoint_arguments(games, widths, plans, E(TARGET))
+            arguments = endpoint_arguments(games, widths, plans, element(TARGET))
             launch = launched(arguments, lanes)
             # GPUCompiler compiles anew, and caches nothing, under an IR hook: so only the first lane count reads the IR.
             if lanes == 32
@@ -127,7 +136,7 @@ for E in (Float32, Float64)
                 seconds = @elapsed launch()
             end
             KernelAbstractions.synchronize(backend)
-            @printf("first launch, %s, %d lanes, %d games of 1 to %d players: %.2f s\n", E, lanes, length(widths), MAX_WIDTH, seconds)
+            @printf("first launch, %s, %d lanes, %d games of 1 to %d players: %.2f s\n", element, lanes, length(widths), MAX_WIDTH, seconds)
             results = device_results(arguments, widths)
             @test !any(is_error, results)
             any(is_error, results) && continue
@@ -135,30 +144,49 @@ for E in (Float32, Float64)
             bounds = [settle_bound(plain.distance, pass, reference.logits) for (pass, reference) in zip(games.passes, references)]
             @test all(gaps .<= bounds)
             same_steps = count(unwrap(result).steps == reference.steps for (result, reference) in zip(results, references))
-            @printf("%s, %d lanes: largest gap %.3g of bound %.3g; %d of %d games take the host's steps\n", E, lanes, maximum(gaps), minimum(bounds), same_steps, length(widths))
+            @printf("%s, %d lanes: largest gap %.3g of bound %.3g; %d of %d games take the host's steps\n", element, lanes, maximum(gaps), minimum(bounds), same_steps, length(widths))
         end
     end
-    @testset "CUDA $E: each width launches on the one compile, in one argument type" begin
-        arguments = [endpoint_arguments(padded_games(E, [width], width), [width], plans, E(TARGET)) for width in 1:MAX_WIDTH]
-        @test allequal(map(argument -> typeof.(argument), arguments))
+    @testset "CUDA $element: an endpoint check that cannot settle reports its own iterate, on the one compile" begin
+        # No tolerance and no ulps: every correction that moves the endpoint leaves it unsettled.
+        strict = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU(), endpoint_tolerance = 0, endpoint_ulps = 0)
+        widths = repeat(1:MAX_WIDTH, 4)
+        arguments = endpoint_arguments(padded_games(element, widths, 1), widths, CuArray(width_plans(strict)), element(TARGET))
+        seconds = @elapsed (launched(arguments, 32)(); KernelAbstractions.synchronize(backend))
+        @test seconds < 1
+        unsettled = [isa_variant(record.stop, EndpointStop.UnsettledCheck) for record in Array(arguments.records)]
+        @printf("%s: %d of %d games leave the strict endpoint check unsettled\n", element, count(unsettled), length(widths))
+        @test count(unsettled) >= length(widths) ÷ 2
+        results, points = device_results(arguments, widths), Array(arguments.points)
+        for (game, width) in enumerate(widths)
+            if unsettled[game]
+                @test stalls_off_endpoint(unwrap_error(results[game]), points[1:(width + 1), game])
+            else
+                @test iszero(unwrap(results[game]).logit_accuracy)
+            end
+        end
+    end
+    @testset "CUDA $element: each width launches on the one compile, in one argument type" begin
+        arguments = [endpoint_arguments(padded_games(element, [width], width), [width], plans, element(TARGET)) for width in 1:MAX_WIDTH]
+        @test allequal(typeof.(arguments))
         # A compile takes seconds; a launch of one game takes milliseconds.
         seconds = [@elapsed((launched(argument, 32)(); KernelAbstractions.synchronize(backend))) for argument in arguments]
-        @printf("%s first launch per width 1 to %d, ms: %s\n", E, MAX_WIDTH, join((@sprintf("%.1f", 1.0e3 * second) for second in seconds), " "))
+        @printf("%s first launch per width 1 to %d, ms: %s\n", element, MAX_WIDTH, join((@sprintf("%.1f", 1000 * second) for second in seconds), " "))
         @test maximum(seconds) < 1
         @test !any(is_error, reduce(vcat, (device_results(argument, [width]) for (width, argument) in enumerate(arguments))))
     end
 end
 
-# Float32 only: both GPUs run Float64 at 1/64 rate or slower.
+# Float32 only: consumer GPUs run Float64 at 1/64 rate or slower.
 timing_chosen = isempty(ARGS) || ARGS == ["timing"]
 timing_chosen && println("coordinates, lanes, games, steps per game, corrections per game, ms, µs per correction of one game, ns per correction over all games")
 for width in (3, 9, 15)
     timing_chosen || break
-    E = Float32
-    plans = CuArray(width_plans(PathFollowingSettings{E}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())))
+    element = Float32
+    plans = CuArray(width_plans(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())))
     for lanes in (32, 256), games in (1, 1024)
         widths = fill(width, games)
-        arguments = endpoint_arguments(padded_games(E, widths, width), widths, plans, E(TARGET))
+        arguments = endpoint_arguments(padded_games(element, widths, width), widths, plans, element(TARGET))
         launch = launched(arguments, lanes)
         first_seconds = @elapsed (launch(); KernelAbstractions.synchronize(backend))
         seconds = minimum(1:5) do _
@@ -167,11 +195,11 @@ for width in (3, 9, 15)
         # A failed trace corrects less, so its timing would read fast.
         results = device_results(arguments, widths)
         any(is_error, results) && error(lazy"endpoint traces of $width players failed in games $(findall(is_error, results))")
-        records = Array(arguments[2])
+        records = Array(arguments.records)
         corrections, steps = sum(record -> record.corrections, records), sum(record -> record.steps, records)
         @printf(
             "%d, %d, %d, %.1f, %.1f, %.3f, %.2f, %.1f\n", width + 1, lanes, games, steps / games, corrections / games,
-            1.0e3 * seconds, 1.0e6 * seconds / (corrections / games), 1.0e9 * seconds / corrections
+            1000 * seconds, 10^6 * seconds / (corrections / games), 10^9 * seconds / corrections
         )
         @printf("first launch, %d coordinates, %d lanes, %d games: %.2f s\n", width + 1, lanes, games, first_seconds)
     end

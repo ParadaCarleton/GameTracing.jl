@@ -80,11 +80,11 @@ function (::typeof(Base.size))(ranges::EqualRanges)::Tuple{Int}
     return (ranges.players,)
 end
 
-function Base.IndexStyle(::Type{EqualRanges})::IndexLinear
+function Base.IndexStyle(::Type{EqualRanges})::IndexStyle
     return IndexLinear()
 end
 
-Base.@propagate_inbounds function Base.getindex(ranges::EqualRanges, player::Int)::UnitRange{Int}
+Base.@propagate_inbounds function Base.getindex(ranges::EqualRanges, player::Int)::AbstractUnitRange{Int}
     @boundscheck checkbounds(ranges, player)
     return ((player - 1) * ranges.logits + 1):(player * ranges.logits)
 end

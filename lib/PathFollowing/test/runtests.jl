@@ -1117,7 +1117,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             tracer, refusal = pinned_correction!!(viewed, tracer, 2)
             work = group_view(viewed, tracer).work
             # Newton on `x² + y² - 1` with `y` fixed: `x - H / 2x`.
-            @test refusal == NoRefusal && collect(work.residual) ≈ E[46 // 100] rtol = 4 * eps(E)
+            @test refusal == NoRefusal
+            @test collect(work.residual) ≈ E[46 // 100] rtol = 4 * eps(E)
             @test collect(work.iterate) ≈ E[11 // 10 - (46 // 100) / (22 // 10), 1 // 2] rtol = 4 * eps(E)
             @test collect(group_view(viewed, tracer).point) == E[11 // 10, 1 // 2]
             @test_throws "lies among the point's" pinned_correction!!(viewed, tracer, 3)

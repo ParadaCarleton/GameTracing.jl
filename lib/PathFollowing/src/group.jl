@@ -198,6 +198,34 @@ function (::typeof(Base.similar))(array::GroupArray, ::Type{E}, dims::Dims{N})::
 end
 
 """
+The entries of `array` from linear index `first_entry` on, in the shape `dims`: a `GroupArray` of the same memory. A
+contiguous view (`view`) of a vector's run or a matrix's columns is this array, which every lane can write as a whole.
+"""
+function entry_run(array::GroupArray{E, <:Any, M}, first_entry::Integer, dims::Dims{N})::GroupArray{E, N, M} where {E <: Real, N, M <: GroupMemory{E}}
+    count = foldl(checked_mul, dims; init = 1)
+    # Constant message: a GPU cannot build an interpolated one.
+    1 <= first_entry && first_entry - 1 + count <= length(array) || throw(ArgumentError("a view of a group array lies inside it"))
+    return GroupArray{E, N, M}(array.memory, GroupHandle{E, N}(Int32(array.handle.offset + first_entry - 1), map(Int32, dims)))
+end
+
+"""A run of `vector`'s entries, as a `GroupVector`: contiguous, so `@into!!` and `set_element!!` write it."""
+function Base.view(vector::GroupVector, entries::AbstractUnitRange{<:Integer})::GroupVector
+    return entry_run(vector, first(entries), (length(entries),))
+end
+
+"""Columns `columns` of `matrix`, as a `GroupMatrix`: column major, so they lie in one run of its entries."""
+function Base.view(matrix::GroupMatrix, ::Colon, columns::AbstractUnitRange{<:Integer})::GroupMatrix
+    rows = size(matrix, 1)
+    return entry_run(matrix, (first(columns) - 1) * rows + 1, (rows, length(columns)))
+end
+
+"""Column `column` of `matrix`, as a `GroupVector`."""
+function Base.view(matrix::GroupMatrix, ::Colon, column::Integer)::GroupVector
+    rows = size(matrix, 1)
+    return entry_run(matrix, (column - 1) * rows + 1, (rows,))
+end
+
+"""
 Write `entry(index)` into each entry of `destination`, split over the lanes, between two barriers: the first waits
 for every lane's reads of the old entries, the second for every lane's writes. `entry` takes a `CartesianIndex`.
 """

@@ -50,6 +50,9 @@ corrected point shows. A curve that passes the value and comes back within one s
 small to keep steps short where the curve bends. `land!!(tracer, bound, max_steps)` steps until the point lies on
 the bound and returns it, or fails `TooManySteps` after `max_steps` steps.
 
+`pinned_correction!!(tracer, coordinate)` takes one Newton correction of the point with one coordinate held fixed. The
+iterate goes into `tracer.work.iterate`, and the point stays. Use it to check a landed point once more.
+
 ## Storage and devices
 
 The tracer's arrays take the start's type. A `Vector` start traces on the CPU, and a GPU array start keeps each step
@@ -64,7 +67,7 @@ A start in a workgroup's memory (`GroupVector`) runs one trace on a whole Kernel
 `linear_solver = GroupLU()`. Each lane builds a `GroupMemory` over the group's `@localmem` buffers, with its lane
 index and `GroupBarrier()`. Every lane then runs the same `init` and `step!!`. Each array write splits its entries
 over the lanes between two barriers. Write a group array through `@into!!`, `fill!` or `copyto!`; it has no `setindex!`,
-and an `@into!!` source must not overlap it. `GroupLU` gives lane `j` column `j` of each elimination. Group memory never
+and an `@into!!` source must not overlap it. A `view` of a vector's run or a matrix's columns is a group array too. `GroupLU` gives lane `j` column `j` of each elimination. Group memory never
 frees an array: call `reset_memory!` before each trace. On the host or the CPU backend, use one lane and `LoneLane()`,
 because that backend runs no barrier outside a kernel's own body.
 On CUDA, launch the kernel on `CUDABackend(; always_inline = true)`. On an RTX 5050 with GPUCompiler 2.10, inlined

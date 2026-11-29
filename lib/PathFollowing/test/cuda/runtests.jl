@@ -12,6 +12,7 @@ using StaticArrays: SMatrix, SVector
 using Test: @test, @testset
 
 include("../common.jl")
+include("device_checks.jl")
 
 const FLOATS = 2048
 
@@ -67,16 +68,6 @@ end
 function group_algorithm(::Type{E}, N::Integer, overrides::NamedTuple)::PseudoArclength where {E <: Real}
     return algorithm(E; merge(overrides, (; metric = FixedWeights(SVector{N, E}(ntuple(_ -> one(E), N))), linear_solver = GroupLU()))...)
 end
-
-"""The device code of `launch()`, as LLVM IR of every kernel it compiles."""
-function device_ir(launch::Function)::String
-    buffer = IOBuffer()
-    CUDA.@device_code_llvm io = buffer dump_module = true launch()
-    return String(take!(buffer))
-end
-
-"""Whether `ir` calls an allocator: the GC pool, `malloc`, or CUDA's device heap."""
-allocates(ir::AbstractString)::Bool = any(name -> occursin(name, ir), ("gpu_gc_pool_alloc", "gpu_malloc", "@malloc"))
 
 # The configuration the README tells users to launch on.
 backend = CUDABackend(; always_inline = true)

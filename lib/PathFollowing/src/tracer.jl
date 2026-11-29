@@ -491,6 +491,40 @@ function correct!!(memory::TraceMemory, tracer::T)::Tuple{T, Attempt{E}} where {
 end
 
 """
+    tracer, refusal = pinned_correction!!([memory, ]tracer, coordinate)
+
+One Newton correction of `tracer`'s point with coordinate `coordinate` held fixed: the solution `Δ` of
+`[J; eᵀ] Δ = [-H; 0]` at the point, `e` the unit vector along `coordinate`. The iterate `point + Δ` goes into
+`work.iterate` and `H` at the point stays in `work.residual`. A point where `H` is exactly zero is its own iterate,
+whatever its Jacobian. The refusal is `NotFiniteResidual` where `H` or its Jacobian is not finite, `SingularSystem`
+where the solve fails, and `NoRefusal` otherwise. The point and the step stay as they were. Use only the returned tracer.
+"""
+function pinned_correction!!(memory::TraceMemory, tracer::T, coordinate::Integer)::Tuple{T, Refusal} where {E <: Real, T <: Tracer{E}}
+    check_memory(memory, tracer)
+    viewed = Base.Fix1(stored_view, memory)
+    point = viewed(tracer.point)
+    # Constant message: a GPU cannot build an interpolated one.
+    checkindex(Bool, eachindex(point), coordinate) || throw(ArgumentError("the pinned coordinate lies among the point's"))
+    tracer, finite = evaluate!!(memory, tracer, point)
+    finite || return tracer, NotFiniteResidual
+    if all(iszero, viewed(tracer.work.residual))
+        @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= point))
+        return tracer, NoRefusal
+    end
+    @reset tracer.work.row = stored(unit!!(viewed(tracer.work.row), coordinate))
+    work = viewed(tracer.work)
+    bordered, rhs = border!!(work.bordered, work.jacobian, work.row), negated_stack!!(work.rhs, work.residual, zero(E))
+    tracer, solved = bordered_solve!!(memory, tracer, stored(bordered), stored(rhs))
+    solved || return tracer, SingularSystem
+    @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= point .+ viewed(tracer.work.candidate)))
+    return tracer, NoRefusal
+end
+
+function pinned_correction!!(tracer::T, coordinate::Integer)::Tuple{T, Refusal} where {T <: Tracer}
+    return pinned_correction!!(nothing, tracer, coordinate)
+end
+
+"""
 The corrector's estimate of the error left at `to`, one correction from `from`: that correction's length
 (`correction_length`), which its convergence test holds under its tolerance (`Newton`, `contraction_limit`).
 """

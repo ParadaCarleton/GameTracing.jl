@@ -1003,6 +1003,23 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test_throws "reads an array that overlaps it" copyto!(vector, view(vector, 3:-1:1))
     end
 
+    @testset "a view of a group vector's run or a matrix's columns is a group array of the same entries" begin
+        memory = host_memory(E)
+        vector = group_vector(memory, E[1, 2, 3, 4])
+        run = view(vector, 2:3)
+        @test run isa GroupVector{E, typeof(memory)} && collect(run) == E[2, 3]
+        @into!! run .= E[7, 8]
+        @test collect(vector) == E[1, 7, 8, 4] && isempty(view(vector, 5:4))
+        matrix = reshape(view(vector, 1:4), 2, 2)
+        grouped = PathFollowing.entry_run(vector, 1, (2, 2))
+        @test grouped isa GroupMatrix{E, typeof(memory)} && grouped == matrix
+        @test view(grouped, :, 2:2) isa GroupMatrix{E} && collect(view(grouped, :, 2:2)) == E[8 4]'
+        @test view(grouped, :, 1) isa GroupVector{E} && collect(view(grouped, :, 1)) == E[1, 7]
+        @test_throws "lies inside it" view(vector, 0:1)
+        @test_throws "lies inside it" view(vector, 4:5)
+        @test_throws "lies inside it" view(grouped, :, 3)
+    end
+
     @testset "a group memory refuses a lane outside its group, LoneLane() for several lanes, and a cursor not of one entry" begin
         floats, cursor = zeros(E, 4), zeros(Int, 1)
         @test_throws "lies in 1:lanes" GroupMemory(floats, cursor, 0, 1, LoneLane())
@@ -1081,6 +1098,34 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             # On 1.14 each step boxes its orientation once and allocates nothing else.
             BOXES_ORIENTATION && @test bytes == 16 * steps
         end
+    end
+
+    @testset "pinned_correction!! takes one Newton correction with one coordinate fixed, on host and group storage" begin
+        memory = host_memory(E)
+        for (start, direction, settings) in (
+                (E[11 // 10, 1 // 2], E[0, 1], algorithm(E)),
+                (group_vector(memory, E[11 // 10, 1 // 2]), group_vector(memory, E[0, 1]), algorithm(E; linear_solver = GroupLU())),
+            )
+            viewed = start isa GroupVector ? memory : nothing
+            tracer = unwrap(init(CurveProblem(Circle(one(E)), start, direction), settings; first_step = E(1) / 10))
+            tracer, refusal = pinned_correction!!(viewed, tracer, 2)
+            work = group_view(viewed, tracer).work
+            # Newton on `x² + y² - 1` with `y` fixed: `x - H / 2x`.
+            @test refusal == NoRefusal && collect(work.residual) ≈ E[46 // 100] rtol = 4 * eps(E)
+            @test collect(work.iterate) ≈ E[11 // 10 - (46 // 100) / (22 // 10), 1 // 2] rtol = 4 * eps(E)
+            @test collect(group_view(viewed, tracer).point) == E[11 // 10, 1 // 2]
+            @test_throws "lies among the point's" pinned_correction!!(viewed, tracer, 3)
+        end
+        group_tracer = unwrap(init(CurveProblem(Circle(one(E)), group_vector(memory, E[1, 0]), group_vector(memory, E[0, 1])), algorithm(E; linear_solver = GroupLU()); first_step = E(1) / 10))
+        @test_throws "the group memory it started in" pinned_correction!!(group_tracer, 2)
+        # `H = u² - λ` pins `λ` on a singular system at `u = 0`; at its exact root the point is its own iterate.
+        tracer, refusal = pinned_correction!!(unwrap(init(CurveProblem(Fold(), E[0, 1], E[1, 0]), algorithm(E); first_step = E(1) / 10)), 2)
+        @test refusal == SingularSystem
+        tracer, refusal = pinned_correction!!(unwrap(init(CurveProblem(Fold(), E[0, 0], E[1, 0]), algorithm(E); first_step = E(1) / 10)), 2)
+        @test refusal == NoRefusal && tracer.work.iterate == E[0, 0] && tracer.work.iterate !== tracer.point
+        # The second evaluation, the correction's, is NaN.
+        _, refusal = pinned_correction!!(unwrap(init(CurveProblem(Flaky(0, 2, false), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 10)), 1)
+        @test refusal == NotFiniteResidual
     end
 
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin

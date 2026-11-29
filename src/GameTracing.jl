@@ -50,6 +50,12 @@ export LogitGame,
     MatrixSolve,
     BorderingSolve,
     trace_endpoint,
+    EqualRanges,
+    EndpointPlan,
+    EndpointStop,
+    EndpointRecord,
+    endpoint_record!!,
+    traced_result,
     branch_projection
 
 include("failure.jl")

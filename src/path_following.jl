@@ -3,7 +3,8 @@ using ErrorTypes: Err, Ok, Result, is_error, unwrap, unwrap_error
 using KernelAbstractions: KernelAbstractions
 using LinearSolve: LinearSolve
 using Logging: @debug
-using Moshi.Data: isa_variant
+using Moshi.Data: @data, isa_variant
+using Moshi.Derive: @derive
 using PathFollowing: PathFollowing
 using StaticArrays: SArray, SVector, Size, StaticVector
 
@@ -110,7 +111,7 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 - `linear_solver`: the LinearSolve.jl algorithm for the bordered systems.
 - `endpoint_tolerance`, `endpoint_ulps`: `trace_endpoint`'s last Newton correction at the target must move the profile
   no more than `endpoint_tolerance` in Gambit's norm, past `endpoint_ulps` ulps of each strategy's rounding scale
-  (`LogProbabilitySettled`, `verified_landing`). The defaults
+  (`LogProbabilitySettled`, `endpoint_check!!`). The defaults
   are BifurcationKit's `logit_tolerance` and `settle_ulps`, so both engines bound `Traced.logit_accuracy` alike.
 """
 struct PathFollowingSettings{E <: Real, L} <: EngineSettings{E}
@@ -253,17 +254,19 @@ function (accept::PositivePrecision)(::AbstractVector, ::AbstractVector, correct
 end
 
 """
-PathFollowing's `PseudoArclength` for `settings` on `problem`'s game (`path_problem`), its corrected points judged by
-`accept` (`PositivePrecision`) and its metric in the storage of the start (`point_metric`). A static problem, an isbits
-`accept` and `linear_solver = PathFollowing.StaticLU()` make it isbits.
+PathFollowing's `PseudoArclength` for `settings` on `pass!!`'s game from `start = [w; λ]` (`path_problem`), its
+corrected points judged by `accept` (`PositivePrecision`) and its metric in the storage of `start` (`point_metric`). A
+static start, an isbits `accept` and `linear_solver = PathFollowing.StaticLU()` make it isbits. So do a Fisher step
+metric over isbits ranges (`EqualRanges`) and `linear_solver = PathFollowing.GroupLU()`: for a trace in group memory,
+pass a `Vector` start of the trace's length.
 """
 function path_algorithm(
         settings::PathFollowingSettings{E},
-        problem::PathFollowing.CurveProblem,
+        pass!!::Any,
+        start::AbstractVector{E},
         accept::PositivePrecision,
     )::PathFollowing.PseudoArclength where {E <: Real}
-    (; start) = problem
-    pass!!, width = problem.system!!.game.pass!!, length(start) - 1
+    width = length(start) - 1
     ranges = checked_ranges(logit_ranges(pass!!), width)
     measure = corrector_measure(settings.distance, ranges)
     return PathFollowing.PseudoArclength(;
@@ -330,7 +333,7 @@ function path_init(
         settings::PathFollowingSettings{E},
         accept::PositivePrecision,
     )::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}} where {E <: Real}
-    return CommonSolve.init(problem, path_algorithm(settings, problem, accept); first_step = path_first_step(problem, settings))
+    return plan_init(problem, EndpointPlan(settings, problem.system!!.game.pass!!, problem.start, accept))
 end
 
 """The `TraceStop` of a PathFollowing trace at `point = [w; λ]` after `steps` steps, holding a step of `step_length`."""
@@ -373,21 +376,46 @@ function TraceFailure(
 end
 
 """
-    TraceFailure(cause, tracer::PathFollowing.Tracer, context)
-
-The failure for `cause` of a trace at `tracer`'s point, with the caller's `context`, where GameTracing's own check
-stopped it: PathFollowing reported no failure, so the engine has no record.
+How a trace reports each accepted step: `LoggedSteps()` as a `@debug` "trace point" record in the group `:trace`,
+`QuietSteps()` not at all. A GPU cannot log, so a device trace takes `QuietSteps()`.
 """
-function TraceFailure(cause::TraceCause.Type{E}, tracer::PathFollowing.Tracer{E}, context::C)::TraceFailure{E, C} where {E <: Real, C <: NamedTuple}
-    @debug "trace stopped" _group = :trace cause
-    return TraceFailure(cause, TraceStop(tracer.point, tracer.steps, tracer.step_length), EngineRecord.NoRecord{E}(), context)
+struct LoggedSteps end
+
+@doc (@doc LoggedSteps) struct QuietSteps end
+
+"""Report the accepted step `step` to the point `point = [w; λ]`, the trace's `steps`-th, as `report` asks (`LoggedSteps`)."""
+function report_step(::LoggedSteps, point::AbstractVector, steps::Integer, step::PathFollowing.AcceptedStep)::Nothing
+    @debug "trace point" _group = :trace step = steps precision = last(point) step_length = step.step_length
+    return nothing
+end
+
+report_step(::QuietSteps, ::AbstractVector, ::Integer, ::PathFollowing.AcceptedStep)::Nothing = nothing
+
+"""
+`tracer`, in group `memory` or none (`nothing`), advanced by one accepted step that stops at precision `precision`
+(PathFollowing's `step!!` toward a `Bound`), and the step (PathFollowing's `AcceptedStep`), or PathFollowing's
+`StepFailure` that ends the trace: `TooManySteps` once it has taken a set `max_steps`. `report` sees each accepted step
+(`LoggedSteps`). Use only the returned tracer.
+"""
+function budgeted_step!!(
+        memory::PathFollowing.TraceMemory,
+        tracer::T,
+        precision::E,
+        max_steps::Integer,
+        report::Union{LoggedSteps, QuietSteps},
+    )::Tuple{T, Result{PathFollowing.AcceptedStep{E}, PathFollowing.StepFailure.Type{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+    PathFollowing.limit_reached(max_steps, tracer.steps) && return tracer, Err(PathFollowing.StepFailure.TooManySteps{E}())
+    coordinate = length(PathFollowing.stored_view(memory, tracer.point))
+    tracer, stepped = PathFollowing.step!!(memory, tracer, PathFollowing.Bound(coordinate, precision))
+    is_error(stepped) || report_step(report, PathFollowing.stored_view(memory, tracer.point), tracer.steps, unwrap(stepped))
+    return tracer, stepped
 end
 
 """
-`tracer` advanced by one accepted step that stops at precision `precision` (PathFollowing's `step!!` toward a `Bound`),
-and the step (PathFollowing's `AcceptedStep`), or the `TraceFailure` that ends the trace: `NoConvergence` once it has
-taken a set `max_steps` (as PathFollowing's `TooManySteps`), else the `path_cause` of PathFollowing's `Unresolved`,
-`ShortStep`, `Unmoved` or `TooManyRefusals`. `context` rides on the failure. Use only the returned tracer.
+`tracer` advanced by one accepted step that stops at precision `precision` (`budgeted_step!!`), and the step
+(PathFollowing's `AcceptedStep`), or the `TraceFailure` that ends the trace: the `path_cause` of PathFollowing's
+`TooManySteps`, `Unresolved`, `ShortStep`, `Unmoved` or `TooManyRefusals`. `context` rides on the failure. Each step
+logs a "trace point" record (`LoggedSteps`). Use only the returned tracer.
 """
 function path_step!!(
         tracer::T,
@@ -395,14 +423,10 @@ function path_step!!(
         max_steps::Integer,
         context::C,
     )::Tuple{T, Result{PathFollowing.AcceptedStep{E}, TraceFailure{E, C}}} where {E <: Real, C <: NamedTuple, T <: PathFollowing.Tracer{E}}
-    if PathFollowing.limit_reached(max_steps, tracer.steps)
-        return tracer, Err(TraceFailure(PathFollowing.StepFailure.TooManySteps{E}(), tracer.point, tracer.steps, tracer.step_length, context))
-    end
-    tracer, stepped = PathFollowing.step!!(tracer, PathFollowing.Bound(length(tracer.point), precision))
+    tracer, stepped = budgeted_step!!(nothing, tracer, precision, max_steps, LoggedSteps())
     if is_error(stepped)
         return tracer, Err(TraceFailure(unwrap_error(stepped), tracer.point, tracer.steps, tracer.step_length, context))
     end
-    @debug "trace point" _group = :trace step = tracer.steps precision = last(tracer.point) step_length = unwrap(stepped).step_length
     return tracer, Ok(unwrap(stepped))
 end
 
@@ -480,10 +504,234 @@ function landed_lambdas(
 end
 
 """
-`tracer` advanced to `precision`, and the point of its branch there: its steps stop there (`path_step!!`), at the first
-crossing a predictor or a corrected point shows. `keep_going(logits, λ)` runs at each accepted point, and `false` short
-of `precision` fails the trace `TraceStuck` (`StoppedShort`). `context` rides on every failure. Use only the returned
-tracer.
+How a trace on PathFollowing ended, a Moshi sum in its element type `E`. A record holds it inline, so a device array
+holds the record (`EndpointRecord`). A variant with no field of type `E` takes it explicitly: `EndpointStop.Halted{E}()`.
+
+- `Landed(correction)`: the trace reached its target, and the endpoint check settled there (`endpoint_check!!`). Its
+  `correction` is the check's move in Gambit's norm.
+- `StepFailed(failure)`: PathFollowing's `StepFailure` at the start or at a step.
+- `Halted()`: `keep_going` stopped the trace short of its target.
+- `NotFiniteGaps()`: the payoff gaps of the flat start are not finite.
+- `NotFiniteCheck()`, `SingularCheck()`: the endpoint check's residual or Jacobian is not finite, or its solve broke.
+- `UnsettledCheck(correction)`: the endpoint check did not settle, its move in Gambit's norm `correction`.
+"""
+@data EndpointStop{E <: Real} begin
+    struct Landed
+        correction::E
+    end
+    struct StepFailed
+        failure::PathFollowing.StepFailure.Type{E}
+    end
+    Halted()
+    NotFiniteGaps()
+    NotFiniteCheck()
+    SingularCheck()
+    struct UnsettledCheck
+        correction::E
+    end
+end
+
+@derive EndpointStop[Show, Eq]
+
+# As for `TraceCause`.
+@eval EndpointStop $(Expr(:public, :Type))
+
+"""
+    EndpointRecord(stop, steps, corrections, step_length)
+
+The end of a trace on PathFollowing (`endpoint_record!!`): how it ended (`stop`, an `EndpointStop`), its accepted
+`steps` and their Newton `corrections` (PathFollowing's `AcceptedStep.iterations`), and the step its tracer held
+(`step_length`), zero where no tracer ran. It holds no array, so a device array holds it. `traced_result` gives its
+`TraceResult`.
+"""
+struct EndpointRecord{E <: Real}
+    stop::EndpointStop.Type{E}
+    steps::Int
+    corrections::Int
+    step_length::E
+end
+
+"""
+    EndpointPlan(settings::PathFollowingSettings, pass!!, start, accept)
+
+What a trace of `pass!!`'s games from starts like `start = [w; λ]` needs from `settings`: the `algorithm`
+(`path_algorithm`, its corrected points judged by `accept`), the `step_metric` and `max_step` of the first step
+(`opening_step`), the step budget `max_steps`, and the endpoint check's `tolerance` and `ulps` (`endpoint_check!!`).
+A Fisher step metric over isbits ranges (`EqualRanges`), an isbits `accept` and `PathFollowing.GroupLU()` make it
+isbits, so a GPU kernel takes it. Its type then holds no player count, so one compile serves every count.
+"""
+struct EndpointPlan{A <: PathFollowing.PseudoArclength, E <: Real}
+    algorithm::A
+    step_metric::TraceGeometry{E}
+    max_step::E
+    max_steps::Int
+    tolerance::E
+    ulps::Int
+end
+
+function EndpointPlan(settings::PathFollowingSettings{E}, pass!!::Any, start::AbstractVector{E}, accept::PositivePrecision)::EndpointPlan where {E <: Real}
+    return EndpointPlan(
+        path_algorithm(settings, pass!!, start, accept), settings.step_metric, settings.max_step, settings.max_steps,
+        settings.endpoint_tolerance, settings.endpoint_ulps,
+    )
+end
+
+"""PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan`), its first step `opening_step`'s."""
+function plan_init(
+        problem::PathFollowing.CurveProblem,
+        plan::EndpointPlan{<:Any, E},
+    )::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}} where {E <: Real}
+    first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
+    return CommonSolve.init(problem, plan.algorithm; first_step)
+end
+
+"""
+`tracer`, in group `memory` or none (`nothing`), stepped to `precision` (`budgeted_step!!`), the Newton corrections of
+its accepted steps, and `Ok(nothing)` there: its steps stop at the first crossing a predictor or a corrected point
+shows. `keep_going(logits, λ)` runs at each accepted point, and its `false` short of `precision` stops the trace:
+`Err(Halted())`. A failed step gives `Err(StepFailed)`. `report` sees each accepted step (`LoggedSteps`). Use only the
+returned tracer.
+"""
+function landing_stop!!(
+        memory::PathFollowing.TraceMemory,
+        tracer::T,
+        precision::E,
+        max_steps::Integer,
+        keep_going::Any,
+        report::Union{LoggedSteps, QuietSteps},
+    )::Tuple{T, Int, Result{Nothing, EndpointStop.Type{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+    viewed = Base.Fix1(PathFollowing.stored_view, memory)
+    corrections = 0
+    while last(viewed(tracer.point)) < precision
+        tracer, stepped = budgeted_step!!(memory, tracer, precision, max_steps, report)
+        is_error(stepped) && return tracer, corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped)))
+        corrections += unwrap(stepped).iterations
+        point = viewed(tracer.point)
+        if !kept_going(keep_going, point) && last(point) < precision
+            return tracer, corrections, Err(EndpointStop.Halted{E}())
+        end
+    end
+    return tracer, corrections, Ok(nothing)
+end
+
+"""Whether `keep_going` lets a trace go on from the accepted point `point = [w; λ]`, from its logits."""
+kept_going(keep_going::Any, point::AbstractVector)::Bool = keep_going(logits_at(point), last(point))
+kept_going(::AcceptAll, ::AbstractVector)::Bool = true
+
+"""
+`tracer`, in group `memory` or none (`nothing`), after one more Newton correction at its point with `λ` pinned
+(PathFollowing's `pinned_correction!!`), the check of BifurcationKit's `verified_endpoint`; and how the check ended. Its
+iterate goes into `tracer.work.iterate`. A residual or Jacobian that is not finite gives `NotFiniteCheck()`, a broken
+solve `SingularCheck()`. The correction must settle under the trace's own corrector and in Gambit's norm: at most
+`tolerance` past `ulps` ulps of each strategy's rounding scale (`log_probability_corrections`). Then the check gives
+`Landed(correction)`, else `UnsettledCheck(correction)`, the correction's move in Gambit's norm.
+"""
+function endpoint_check!!(
+        memory::PathFollowing.TraceMemory,
+        tracer::T,
+        tolerance::E,
+        ulps::Integer,
+    )::Tuple{T, EndpointStop.Type{E}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+    viewed = Base.Fix1(PathFollowing.stored_view, memory)
+    tracer, refusal = PathFollowing.pinned_correction!!(memory, tracer, length(viewed(tracer.point)))
+    refusal == PathFollowing.NotFiniteResidual && return tracer, EndpointStop.NotFiniteCheck{E}()
+    refusal == PathFollowing.SingularSystem && return tracer, EndpointStop.SingularCheck{E}()
+    point, iterate, residual = viewed(tracer.point), viewed(tracer.work.iterate), viewed(tracer.work.residual)
+    # `path_algorithm` checked the ranges.
+    ranges = logit_ranges(tracer.problem.system!!.game.pass!!)
+    correction, excess = log_probability_corrections(point, iterate, ranges, ulps * eps(E), one(E))
+    settled = tracer.algorithm.corrector.converged(point, iterate, residual)
+    settled && excess <= tolerance && return tracer, EndpointStop.Landed(correction)
+    return tracer, EndpointStop.UnsettledCheck(correction)
+end
+
+"""
+`tracer`, in group `memory` or none (`nothing`), stepped to `precision` (`landing_stop!!`) under `plan`'s step budget
+and checked there under its tolerance (`endpoint_check!!`), and its `EndpointRecord`. Use only the returned tracer.
+"""
+function landed_record!!(
+        memory::PathFollowing.TraceMemory,
+        tracer::T,
+        precision::E,
+        plan::EndpointPlan{<:Any, E},
+        keep_going::Any,
+        report::Union{LoggedSteps, QuietSteps},
+    )::Tuple{T, EndpointRecord{E}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+    tracer, corrections, landed = landing_stop!!(memory, tracer, precision, plan.max_steps, keep_going, report)
+    is_error(landed) && return tracer, EndpointRecord(unwrap_error(landed), tracer.steps, corrections, tracer.step_length)
+    tracer, stop = endpoint_check!!(memory, tracer, plan.tolerance, plan.ulps)
+    return tracer, EndpointRecord(stop, tracer.steps, corrections, tracer.step_length)
+end
+
+"""
+    endpoint_record!!(game, flat, plan)
+
+`trace_endpoint` of `game` under `plan` (`EndpointPlan`) as a record: the trace's last point `[w; λ]`, the endpoint
+check's iterate, and the `EndpointRecord`. `flat` holds the zero logits in the trace's storage. A `GroupVector` `flat`
+traces in its group memory, on every lane of a workgroup (PathFollowing's `GroupMemory`); reset the memory before it
+takes `flat`. The arrays returned lie in that memory. The trace logs nothing and allocates nothing, so a GPU workgroup
+runs it. A start that is not finite gives `NotFiniteGaps()`, and a zero target `Landed` at the start with no step.
+`traced_result` gives the `TraceResult` that `trace_endpoint` returns.
+"""
+function endpoint_record!!(
+        game::LogitGame,
+        flat::AbstractVector{E},
+        plan::EndpointPlan{<:Any, E},
+    )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}} where {E <: Real}
+    pass_work = pass_workspace(game.pass!!, flat)
+    start = trace_start(game, flat, pass_work)
+    all(isfinite, start) || return start, start, EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E))
+    target = E(game.target_precision)
+    iszero(target) && return start, start, EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E))
+    started = plan_init(path_problem(game.pass!!, flat, start, pass_work), plan)
+    is_error(started) && return start, start, EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E))
+    memory = PathFollowing.group_memory(flat)
+    tracer, record = landed_record!!(memory, unwrap(started), target, plan, AcceptAll(), QuietSteps())
+    viewed = Base.Fix1(PathFollowing.stored_view, memory)
+    return viewed(tracer.point), viewed(tracer.work.iterate), record
+end
+
+"""
+The `TraceResult` of a trace on PathFollowing that ended at `point = [w; λ]` as `record` holds (`EndpointRecord`), the
+endpoint check's iterate `iterate`. A `Landed` trace gives `Ok(Traced)`, its `logit_accuracy` the check's correction.
+Each other stop gives a `TraceFailure` with `context`: a `StepFailed` one by its `path_cause`, the engine record holding
+PathFollowing's `StepFailure`. `Halted()` fails `TraceStuck` (`StoppedShort`) and `NotFiniteGaps()` fails `NotFinite`
+(`AtStart`). `NotFiniteCheck()` and `SingularCheck()` fail `NotFinite` and `Singular` (`AtEndpoint`). `UnsettledCheck`
+fails `PrecisionExhausted` (`AtEndpoint`), its `StalledCorrection` the check's move and iterate, pinned at the
+endpoint's precision, as BifurcationKit's is.
+"""
+function traced_result(
+        record::EndpointRecord{E},
+        point::AbstractVector{E},
+        iterate::AbstractVector{E},
+        context::C,
+    )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
+    (; stop, steps, step_length) = record
+    isa_variant(stop, EndpointStop.Landed) && return Ok(Traced(collect(logits_at(point)), steps, stop.correction))
+    isa_variant(stop, EndpointStop.StepFailed) && return Err(TraceFailure(stop.failure, point, steps, step_length, context))
+    if isa_variant(stop, EndpointStop.NotFiniteGaps)
+        gaps = collect(payoff_gaps(point))
+        return Err(TraceFailure(TraceCause.NotFinite{E}(AtStart), TraceStop(zero(gaps), gaps, zero(E), 0, zero(E)), EngineRecord.NoRecord{E}(), context))
+    end
+    precision = last(point)
+    cause = if isa_variant(stop, EndpointStop.Halted)
+        TraceCause.TraceStuck{E}(StoppedShort)
+    elseif isa_variant(stop, EndpointStop.NotFiniteCheck)
+        TraceCause.NotFinite{E}(AtEndpoint)
+    elseif isa_variant(stop, EndpointStop.SingularCheck)
+        TraceCause.Singular{E}(AtEndpoint)
+    else
+        TraceCause.PrecisionExhausted(AtEndpoint, StalledCorrection(precision, stop.correction, collect(iterate), precision, zero(E)))
+    end
+    @debug "trace stopped" _group = :trace cause
+    return Err(TraceFailure(cause, TraceStop(point, steps, step_length), EngineRecord.NoRecord{E}(), context))
+end
+
+"""
+`tracer` advanced to `precision`, and the point of its branch there: its steps stop there (`landing_stop!!`), at the
+first crossing a predictor or a corrected point shows, each logged (`LoggedSteps`). `keep_going(logits, λ)` runs at
+each accepted point, and `false` short of `precision` fails the trace `TraceStuck` (`StoppedShort`). `context` rides on
+every failure (`traced_result`). Use only the returned tracer.
 """
 function stepped_landing!!(
         tracer::T,
@@ -492,21 +740,11 @@ function stepped_landing!!(
         keep_going::Any,
         context::C,
     )::Tuple{T, Result{Vector{E}, TraceFailure{E, C}}} where {E <: Real, C <: NamedTuple, T <: PathFollowing.Tracer{E}}
-    while last(tracer.point) < precision
-        tracer, stepped = path_step!!(tracer, precision, max_steps, context)
-        if is_error(stepped)
-            return tracer, Err(unwrap_error(stepped))
-        end
-        if !kept_going(keep_going, tracer.point) && last(tracer.point) < precision
-            return tracer, Err(TraceFailure(TraceCause.TraceStuck{E}(StoppedShort), tracer, context))
-        end
-    end
-    return tracer, Ok(copy(tracer.point))
+    tracer, corrections, landed = landing_stop!!(nothing, tracer, precision, max_steps, keep_going, LoggedSteps())
+    is_error(landed) || return tracer, Ok(copy(tracer.point))
+    record = EndpointRecord(unwrap_error(landed), tracer.steps, corrections, tracer.step_length)
+    return tracer, Err(unwrap_error(traced_result(record, tracer.point, tracer.point, context)))
 end
-
-"""Whether `keep_going` lets a trace go on from the accepted point `point = [w; λ]`, from its logits."""
-kept_going(keep_going::Any, point::AbstractVector)::Bool = keep_going(logits_at(point), last(point))
-kept_going(::AcceptAll, ::AbstractVector)::Bool = true
 
 check_redraw(::PathFollowingSettings, ::NoRedraw)::Nothing = nothing
 function check_redraw(::PathFollowingSettings, redraw::Any)::Nothing
@@ -517,11 +755,12 @@ end
     engine_endpoint(game, start, pass_work, settings::PathFollowingSettings, callbacks, context)
 
 `trace_endpoint` on PathFollowing from the finite `start = [w; 0]` (`trace_start`) on `game`'s pass work `pass_work`,
-to a nonzero target: one trace whose steps stop there (`stepped_landing!!`), with `callbacks = (; keep_going,
-accept_corrected, redraw)`. `accept_corrected` sees converged points only (`converged` is `true`), and its `false`
-refuses the point, which shrinks the step (`PositivePrecision`). A stop short of the target fails `TraceStuck` for
-PathFollowing's `Unresolved`, `ShortStep` or `Unmoved`, `NoConvergence` for a spent budget, and a start PathFollowing refuses fails
-`NotFinite` or `Singular` (`path_cause`); the engine record holds PathFollowing's `StepFailure`. The endpoint passes `verified_landing`.
+to a nonzero target: one trace whose steps stop there and whose endpoint passes one more check (`landed_record!!`),
+with `callbacks = (; keep_going, accept_corrected, redraw)`. `accept_corrected` sees converged points only (`converged`
+is `true`), and its `false` refuses the point, which shrinks the step (`PositivePrecision`). A stop short of the
+target fails `TraceStuck` for PathFollowing's `Unresolved`, `ShortStep` or `Unmoved`, `NoConvergence` for a spent
+budget, and a start PathFollowing refuses fails `NotFinite` or `Singular` (`path_cause`); the engine record holds
+PathFollowing's `StepFailure`. The other failures are the endpoint check's (`traced_result`).
 """
 function engine_endpoint(
         game::LogitGame,
@@ -531,55 +770,27 @@ function engine_endpoint(
         callbacks::NamedTuple,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
-    problem = path_problem(game.pass!!, zero(start[begin:(end - 1)]), start, pass_work)
-    return landed_endpoint(
-        path_init(problem, settings, PositivePrecision(callbacks.accept_corrected)),
-        start, E(game.target_precision), settings, callbacks.keep_going, context,
-    )
+    plan = EndpointPlan(settings, game.pass!!, start, PositivePrecision(callbacks.accept_corrected))
+    started = plan_init(path_problem(game.pass!!, zero(payoff_gaps(start)), start, pass_work), plan)
+    return landed_endpoint(started, start, E(game.target_precision), plan, callbacks.keep_going, context)
 end
 
 """
-`trace_endpoint` behind a function barrier on `started` (`path_init`): its `StepFailure` at `start`, or its landing at
-`target` (`stepped_landing!!`), checked. The settings pick the tracer's type at run time, so `started` is not inferred.
+`trace_endpoint` behind a function barrier on `started` (`plan_init`): its `StepFailure` at `start`, or its landing at
+`target` (`landed_record!!`), checked. The settings pick the tracer's type at run time, so `started` is not inferred.
+Each step is logged (`LoggedSteps`).
 """
 function landed_endpoint(
         started::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}},
         start::AbstractVector{E},
         target::E,
-        settings::PathFollowingSettings{E},
+        plan::EndpointPlan{<:Any, E},
         keep_going::Any,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
     is_error(started) && return Err(TraceFailure(unwrap_error(started), start, 0, zero(E), context))
-    tracer, landed = stepped_landing!!(unwrap(started), target, settings.max_steps, keep_going, context)
-    is_error(landed) && return Err(unwrap_error(landed))
-    return verified_landing(tracer, settings.endpoint_tolerance, settings.endpoint_ulps, context)
-end
-
-"""
-The `TraceResult` at `tracer`'s point on its target precision, after one more Newton correction there with `λ` pinned
-(`pinned_correction`), the check of BifurcationKit's `verified_endpoint`. That correction fails `NotFinite` or
-`Singular` (`AtEndpoint`). It must settle under the trace's own corrector (`settle_test`) and in Gambit's norm, at
-most `tolerance` past `ulps` ulps of each strategy's rounding scale (`LogProbabilitySettled`), else it fails
-`PrecisionExhausted` (`AtEndpoint`). Its `StalledCorrection` holds the correction's move (`LogProbabilityChange`) and
-its iterate, pinned at the endpoint's precision, as BifurcationKit's does. Else the point is `Ok(Traced)`, its
-`logit_accuracy` that move.
-"""
-function verified_landing(tracer::PathFollowing.Tracer{E}, tolerance::E, ulps::Int, context::C)::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
-    (; point, steps) = tracer
-    (; game, pass_work) = tracer.problem.system!!
-    pinned = pinned_correction(game, point, pass_work)
-    is_error(pinned) && return Err(TraceFailure(unwrap_error(pinned), tracer, context))
-    (; corrected, residual) = unwrap(pinned)
-    precision = last(point)
-    ranges = checked_ranges(logit_ranges(game.pass!!), length(point) - 1)
-    correction, excess = log_probability_corrections(point, corrected, ranges, ulps * eps(E), one(E))
-    settled = tracer.algorithm.corrector.converged(point, corrected, residual)
-    if !(settled && excess <= tolerance)
-        stall = StalledCorrection(precision, correction, corrected, precision, zero(E))
-        return Err(TraceFailure(TraceCause.PrecisionExhausted(AtEndpoint, stall), tracer, context))
-    end
-    return Ok(Traced(collect(logits_at(point)), steps, correction))
+    tracer, record = landed_record!!(nothing, unwrap(started), target, plan, keep_going, LoggedSteps())
+    return traced_result(record, tracer.point, tracer.work.iterate, context)
 end
 
 """
@@ -630,7 +841,7 @@ function batch_inputs(games::AbstractVector{<:NormalFormGains}, precision::E, se
     # The algorithm's type follows the settings' values, so no local holds it; `batch_profiles` takes it concretely.
     return (;
         problems,
-        algorithm = path_algorithm(settings, first(problems), PositivePrecision(AcceptAll())),
+        algorithm = path_algorithm(settings, first(games), first(problems).start, PositivePrecision(AcceptAll())),
         first_steps = path_first_step.(problems, (settings,)),
         bound = PathFollowing.Bound(length(flat) + 1, precision),
     )

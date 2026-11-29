@@ -151,7 +151,7 @@ The `logits` of a trace at its target precision, a root of the game in effect th
 over every segment, and `logit_accuracy`, a move in Gambit's norm of the log probabilities (`LogProbabilityChange`).
 On BifurcationKit that is the largest last Newton move of any accepted point and of the endpoint's check
 (`verified_endpoint`), at most the corrector's `logit_tolerance` past each strategy's `settle_ulps`
-(`log_probability_corrections`). On PathFollowing it is the endpoint check's correction (`verified_landing`), at most
+(`log_probability_corrections`). On PathFollowing it is the endpoint check's correction (`endpoint_check!!`), at most
 `endpoint_tolerance` past each strategy's `endpoint_ulps`.
 """
 struct Traced{E <: Real}

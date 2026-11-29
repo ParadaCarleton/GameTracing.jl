@@ -43,7 +43,7 @@ const GENERIC_RESULTS = (
     "trace.jl engine_endpoint",
     "path_following.jl engine_endpoint",
     "path_following.jl landed_endpoint",
-    "path_following.jl verified_landing",
+    "path_following.jl traced_result",
     "logit_solve.jl gambit_settings",
     "logit_solve.jl logit_solve_lambda",
     "logit_solve.jl settled_points",

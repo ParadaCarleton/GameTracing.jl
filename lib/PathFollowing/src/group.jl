@@ -352,78 +352,114 @@ end
 
 `PseudoArclength`'s `linear_solver` for a start in a workgroup's memory (`GroupVector`): Gaussian elimination with
 partial pivoting of `[A b]`, as LAPACK's `getrf` picks pivots. Lane `j` eliminates column `j`, one barrier per column;
-then the lanes split the back substitution, one barrier per column. A zero pivot fails the solve. The orientation
+then the lanes split the back substitution, one barrier per column. A zero or overflowed pivot fails the solve. The orientation
 check reads its sign from the pivots. It keeps no factors, so each solve eliminates anew, and it takes any size the
 memory holds.
 """
 struct GroupLU end
 
-"""`GroupLU`'s state: the orientation sign of its last solve and the handle of its eliminations' pivots."""
-struct GroupSolve{E <: Real}
+"""`GroupLU`'s state: the orientation sign of its last solve."""
+struct GroupSolve
     sign::Int8
-    pivots::GroupHandle{E, 1}
 end
 
 """`GroupLU`'s state for the bordered systems of `work`, a start's work arrays viewed in a workgroup's memory."""
 function linear_state(::GroupLU, work::Workspace)::GroupSolve
-    (; rhs) = work
-    rhs isa GroupVector || throw(ArgumentError("GroupLU needs a start in a workgroup's memory (a GroupVector)"))
-    return GroupSolve(Int8(0), stored(similar(rhs)))
+    work.rhs isa GroupVector || throw(ArgumentError("GroupLU needs a start in a workgroup's memory (a GroupVector)"))
+    return GroupSolve(Int8(0))
 end
 
 """
-Solve `bordered \\ rhs` into `destination` by `GroupLU`, eliminating in `bordered` and `rhs`: the new state with the
-system's orientation sign, the solution, and whether the solve succeeded with a finite solution.
+Solve `bordered \\ rhs` into `destination` by `GroupLU` (`eliminate!!`, its pivots in `destination`): the new state
+with the system's orientation sign, the solution, and whether the solve succeeded with a finite solution.
 """
 function linear_solve!!(
-        linear::L,
+        ::GroupSolve,
         bordered::GroupMatrix{E},
         rhs::GroupVector{E},
         destination::V,
-    )::Tuple{L, V, Bool} where {E <: Real, L <: GroupSolve{E}, V <: GroupVector{E}}
-    (; memory) = bordered
+    )::Tuple{GroupSolve, V, Bool} where {E <: Real, V <: GroupVector{E}}
+    sign, destination, solved = eliminate!!(bordered, rhs, destination, destination)
+    return (GroupSolve(sign), destination, solved)
+end
+
+"""
+    group_solve!!(destination, matrix, rhs)
+
+`matrix \\ rhs` into `destination` by `GroupLU`'s elimination, on every lane of a workgroup at once. It eliminates in
+`matrix` and `rhs`, which hold no system after it, and keeps its pivots in `destination`. Returns `destination` and
+whether the solve succeeded with a finite solution: a zero pivot or one that overflowed fails it. Throws for sizes that do not match, for an
+`rhs` outside `matrix`'s memory buffer, and for any two of the three arrays that share entries.
+"""
+function group_solve!!(destination::V, matrix::GroupMatrix{E}, rhs::GroupVector{E})::Tuple{V, Bool} where {E <: Real, V <: GroupVector{E}}
+    order = length(rhs)
+    # Constant messages: a GPU cannot build an interpolated one.
+    size(matrix) == (order, order) && length(destination) == order || throw(DimensionMismatch("a group solve takes a square matrix and vectors of its order"))
+    # The elimination reads `rhs` at its offset in `matrix`'s buffer.
+    rhs.memory.floats === matrix.memory.floats || throw(ArgumentError("a group solve's rhs lies in its matrix's memory"))
+    (shares_entries(destination, matrix) || shares_entries(destination, rhs) || shares_entries(rhs, matrix)) && throw(ArgumentError("a group solve's arrays share entries"))
+    _, destination, solved = eliminate!!(matrix, rhs, destination, destination)
+    return destination, solved
+end
+
+"""
+Gaussian elimination with partial pivoting of `[matrix rhs]` (`GroupLU`), then back substitution into `destination`:
+the determinant's sign, the solution, and whether it is finite. Each column's pivot goes into `pivots`, which may be
+`destination`. `rhs` lies in `matrix`'s buffer, and no two of `matrix`, `rhs` and `destination` share entries.
+"""
+function eliminate!!(
+        matrix::GroupMatrix{E},
+        rhs::GroupVector{E},
+        destination::V,
+        pivots::GroupVector{E},
+    )::Tuple{Int8, V, Bool} where {E <: Real, V <: GroupVector{E}}
+    (; memory) = matrix
     (; lane, lanes, barrier) = memory
-    pivots, entries = stored_view(memory, linear.pivots), memory.floats
+    entries = memory.floats
     order = length(rhs)
     sign = Int8(1)
     for column in 1:order
         # Every lane picks the same pivot: the first largest magnitude, as LAPACK's `idamax`. No lane writes `column`.
-        pivot_row, largest = column, abs(bordered[column, column])
+        pivot_row, largest = column, abs(matrix[column, column])
         for row in (column + 1):order
-            magnitude = abs(bordered[row, column])
+            magnitude = abs(matrix[row, column])
             if magnitude > largest
                 pivot_row, largest = row, magnitude
             end
         end
-        pivot = bordered[pivot_row, column]
+        pivot = matrix[pivot_row, column]
         sign *= pivot_sign(pivot) * ifelse(pivot_row == column, Int8(1), Int8(-1))
-        # Zero for every lane alike, so every lane returns here.
-        iszero(sign) && return (GroupSolve(sign, linear.pivots), destination, false)
+        # Every lane returns here alike: at a zero pivot, or an overflowed one, which can give a finite wrong solution.
+        (iszero(sign) || !isfinite(pivot)) && return (sign, destination, false)
         # Lane `j` swaps the pivot row into place and eliminates below it in column `column + j`; `order + 1` is `rhs`.
         for later in (column + lane):lanes:(order + 1)
-            base = later <= order ? bordered.handle.offset + (later - 1) * order : Int(rhs.handle.offset)
+            base = later <= order ? matrix.handle.offset + (later - 1) * order : Int(rhs.handle.offset)
             top = entries[base + pivot_row]
             pivot_row == column || (entries[base + pivot_row] = entries[base + column])
             entries[base + column] = top
             for row in (column + 1):order
                 # Column `column` keeps its rows unswapped: the pivot row's old entry sits at `pivot_row` there.
-                below = bordered[ifelse(row == pivot_row, column, row), column]
+                below = matrix[ifelse(row == pivot_row, column, row), column]
                 entries[base + row] -= below / pivot * top
             end
         end
         mod1(column, lanes) == lane && store!(pivots, pivot, column)
         synchronize_lanes(barrier)
     end
-    # Back substitution by columns: each lane updates its rows of `rhs` above the solved entry.
+    # Back substitution by columns: each lane updates its rows of `rhs` above the solved entry. An entry's store waits
+    # one column, past the barrier after every lane read its pivot, as `pivots` may be `destination`.
+    solved = zero(E)
     for column in order:-1:1
-        solved = rhs[column] / pivots[column]
+        pending, solved = solved, rhs[column] / pivots[column]
         for row in lane:lanes:(column - 1)
-            store!(rhs, rhs[row] - bordered[row, column] * solved, row)
+            store!(rhs, rhs[row] - matrix[row, column] * solved, row)
         end
-        mod1(column, lanes) == lane && store!(destination, solved, column)
+        column < order && mod1(column + 1, lanes) == lane && store!(destination, pending, column + 1)
         synchronize_lanes(barrier)
     end
-    return (GroupSolve(sign, linear.pivots), destination, all(isfinite, destination))
+    order > 0 && lane == 1 && store!(destination, solved, 1)
+    synchronize_lanes(barrier)
+    return (sign, destination, all(isfinite, destination))
 end
 
 orientation_sign!(linear::GroupSolve, ::DeterminantSign, ::Workspace)::Int8 = linear.sign

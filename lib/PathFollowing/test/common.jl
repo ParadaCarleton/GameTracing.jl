@@ -327,12 +327,12 @@ end
 
 """
 The indices of `configs` CUDA parity configurations that `arguments` choose: `parity SHARD SHARDS` takes every
-`SHARDS`-th from `SHARD`, so processes split the compiles; `timing` takes none; no arguments take all.
+`SHARDS`-th from `SHARD`, so processes split the compiles; `timing` and `solve` take none; no arguments take all.
 """
 function chosen_configs(arguments::Vector{String}, configs::Integer)::StepRange{Int, Int}
     isempty(arguments) && return 1:1:configs
-    arguments == ["timing"] && return 1:1:0
-    length(arguments) == 3 && arguments[1] == "parity" || error(lazy"run `parity SHARD SHARDS`, `timing` or no part; got $arguments")
+    arguments in (["timing"], ["solve"]) && return 1:1:0
+    length(arguments) == 3 && arguments[1] == "parity" || error(lazy"run `parity SHARD SHARDS`, `timing`, `solve` or no part; got $arguments")
     shard, shards = parse(Int, arguments[2]), parse(Int, arguments[3])
     1 <= shard <= min(shards, configs) || error(lazy"shard $shard lies outside 1:$(min(shards, configs)), so it holds no configuration")
     return shard:shards:configs

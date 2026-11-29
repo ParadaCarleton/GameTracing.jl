@@ -1,5 +1,6 @@
 # Group storage on CUDA: each parity case traces step for step as a Vector start does on the host, the traces
-# allocate nothing on the device, and `TanhChain` timings give µs per correction. Run with `--project=test/cuda`.
+# allocate nothing on the device, `group_solve!!` solves as on the host, and `TanhChain` timings give µs per
+# correction. Run with `--project=test/cuda`.
 using PathFollowing
 using CommonSolve: init
 using CUDA: CUDA, CUDABackend, CuArray
@@ -64,6 +65,59 @@ function chain_trace!(
     return nothing
 end
 
+# One system per workgroup: `group_solve!!` on every lane of the group, then lane 1 copies out the solution.
+@kernel function group_solve_kernel!(solutions::AbstractMatrix{E}, solved, matrices::AbstractArray{E, 3}, rhs::AbstractMatrix{E}) where {E}
+    floats = @localmem E (FLOATS,)
+    cursor = @localmem Int (1,)
+    memory = reset_memory!(GroupMemory(floats, cursor, @index(Local, Linear), prod(@groupsize()), GroupBarrier()))
+    system = @index(Group, Linear)
+    order = size(rhs, 1)
+    matrix = copyto!(group_array(memory, E, (order, order)), view(matrices, :, :, system))
+    column = copyto!(group_array(memory, E, (order,)), view(rhs, :, system))
+    solution, ok = PathFollowing.group_solve!!(group_array(memory, E, (order,)), matrix, column)
+    if memory.lane == 1
+        solved[system] = ok
+        for row in 1:order
+            solutions[row, system] = solution[row]
+        end
+    end
+end
+
+"""
+Eight systems of `order`, shifted toward the antidiagonal: a deterministic draw that the solve must pivot through. Each
+moves 6 rows or more at orders 7-40, with condition numbers below 33. A shift of 1 on the diagonal gave `[0]` at order 1.
+"""
+function solve_systems(::Type{E}, order::Integer)::Tuple{Array{E, 3}, Matrix{E}} where {E <: Real}
+    matrices = E[cospi(E(row * column + 3system) / 7) + 4(row + column == order + 1) for row in 1:order, column in 1:order, system in 1:8]
+    return matrices, E[sinpi(E(row + 5system) / 11) for row in 1:order, system in 1:8]
+end
+
+"""`solve_systems` with column `cld(order, 2)` zeroed: singular systems, whose pivot there is exactly zero on any lane count."""
+function singular_systems(::Type{E}, order::Integer)::Tuple{Array{E, 3}, Matrix{E}} where {E <: Real}
+    matrices, rhs = solve_systems(E, order)
+    matrices[:, cld(order, 2), :] .= 0
+    return matrices, rhs
+end
+
+"""Each of `matrices \\ rhs` by `group_solve!!` on one host lane: its solution and whether it solved."""
+function host_solves(matrices::Array{E, 3}, rhs::Matrix{E})::Vector{Tuple{Vector{E}, Bool}} where {E <: Real}
+    order = size(rhs, 1)
+    return map(axes(rhs, 2)) do system
+        memory = GroupMemory(zeros(E, FLOATS), zeros(Int, 1), 1, 1, LoneLane())
+        matrix, column = copyto!(group_array(memory, E, (order, order)), matrices[:, :, system]), copyto!(group_array(memory, E, (order,)), rhs[:, system])
+        solution, solved = PathFollowing.group_solve!!(group_array(memory, E, (order,)), matrix, column)
+        (collect(solution), solved)
+    end
+end
+
+"""`group_solve_kernel!` of each of `matrices \\ rhs` on `lanes` lanes: the solutions and whether each solved, on the host."""
+function device_solves(matrices::Array{E, 3}, rhs::Matrix{E}, lanes::Integer)::Tuple{Matrix{E}, Vector{Bool}} where {E <: Real}
+    solutions, solved = CUDA.fill(E(NaN), size(rhs)), CUDA.zeros(Bool, size(rhs, 2))
+    group_solve_kernel!(backend)(solutions, solved, CuArray(matrices), CuArray(rhs); ndrange = size(rhs, 2) * lanes, workgroupsize = lanes)
+    KernelAbstractions.synchronize(backend)
+    return Array(solutions), Array(solved)
+end
+
 """`algorithm(E; overrides...)` with static unit weights in `N` coordinates and `GroupLU`: isbits, for a kernel."""
 function group_algorithm(::Type{E}, N::Integer, overrides::NamedTuple)::PseudoArclength where {E <: Real}
     return algorithm(E; merge(overrides, (; metric = FixedWeights(SVector{N, E}(ntuple(_ -> one(E), N))), linear_solver = GroupLU()))...)
@@ -104,6 +158,29 @@ for (E, case) in configs[chosen_configs(ARGS, length(configs))]
             @test Array(refusals)[:, 1] == host_refusals
             @test Array(points)[:, taken, 1] ≈ host_points[:, taken] atol = 10 * tolerance nans = true
         end
+    end
+end
+
+# Orders past 32 give a lane several columns; 256 lanes leave most idle.
+solve_chosen = isempty(ARGS) || ARGS == ["solve"]
+for E in (Float32, Float64), order in (1, 7, 17, 40)
+    solve_chosen || break
+    @testset "CUDA $E group_solve!! of order $order: each lane count solves as one lane on the host" begin
+        matrices, rhs = solve_systems(E, order)
+        host = host_solves(matrices, rhs)
+        @test all(last, host)
+        for lanes in (32, 256)
+            solutions, solved = device_solves(matrices, rhs, lanes)
+            @test all(solved)
+            @test solutions ≈ reduce(hcat, first.(host))
+        end
+    end
+    # A singular matrix must fail the solve loud, never return a finite wrong solution.
+    order in (1, 40) || continue
+    @testset "CUDA $E group_solve!! of singular order $order: the host and each lane count fail every system" begin
+        matrices, rhs = singular_systems(E, order)
+        @test !any(last, host_solves(matrices, rhs))
+        @test !any(lanes -> any(last(device_solves(matrices, rhs, lanes))), (32, 256))
     end
 end
 

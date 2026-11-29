@@ -916,23 +916,25 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @check max_examples = 60 function within_bound(order = Data.Integers(1, 6), entries = Data.Vectors(entry; min_size = 49, max_size = 49))
             matrix, rhs = reshape(entries[1:(order^2)], order, order), entries[43:(42 + order)]
             memory = host_memory(E)
-            bordered, column = copyto!(group_array(memory, E, (order, order)), matrix), group_vector(memory, rhs)
-            state = PathFollowing.GroupSolve(Int8(0), PathFollowing.stored(similar(column)))
-            state, solution, solved = PathFollowing.linear_solve!!(state, bordered, column, similar(column))
+            bordered, column, pivots = copyto!(group_array(memory, E, (order, order)), matrix), group_vector(memory, rhs), group_vector(memory, zeros(E, order))
+            determinant_sign, solution, solved = PathFollowing.eliminate!!(bordered, column, similar(column), pivots)
+            # In place, the pivots wait in the solution's entries: the same arithmetic, so the same solve.
+            in_place, in_place_solved = PathFollowing.group_solve!!(similar(column), copyto!(similar(bordered), matrix), group_vector(memory, rhs))
+            in_place_solved == solved || return false
             # A failed solve met a zero pivot, so a zero sign, or overflowed to a solution that is not finite.
-            solved || return iszero(state.sign) || !all(isfinite, collect(solution))
-            pivots = collect(PathFollowing.stored_view(memory, state.pivots))
-            lu_residual_ratio(matrix, rhs, collect(bordered), pivots, collect(solution)) <= 1 || return false
+            solved || return iszero(determinant_sign) || !all(isfinite, collect(solution))
+            collect(in_place) ≈ collect(solution) || return false
+            lu_residual_ratio(matrix, rhs, collect(bordered), collect(pivots), collect(solution)) <= 1 || return false
             # Rounding can flip the determinant's sign only near a singular matrix.
             LinearAlgebra.cond(Float64.(matrix)) < 100 || return true
             # A Float64 determinant of subnormal entries underflows to zero, so the exact sign comes from BigFloat.
-            return state.sign == sign(det(big.(matrix)))
+            return determinant_sign == sign(det(big.(matrix)))
         end
         # Two row swaps cancel in the sign; a zero column fails the solve.
         memory = host_memory(E)
         cycle = copyto!(group_array(memory, E, (3, 3)), E[0 1 0; 0 0 1; 1 0 0])
         rhs = group_vector(memory, E[1, 2, 3])
-        state, solution, solved = PathFollowing.linear_solve!!(PathFollowing.GroupSolve(Int8(0), PathFollowing.stored(similar(rhs))), cycle, rhs, similar(rhs))
+        state, solution, solved = PathFollowing.linear_solve!!(PathFollowing.GroupSolve(Int8(0)), cycle, rhs, similar(rhs))
         @test solved && state.sign == 1 && collect(solution) == E[3, 1, 2]
         singular = copyto!(group_array(memory, E, (2, 2)), E[1 0; 1 0])
         state, _, solved = PathFollowing.linear_solve!!(state, singular, group_vector(memory, E[1, 1]), group_vector(memory, E[0, 0]))
@@ -942,6 +944,33 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         lone, past_range = copyto!(group_array(memory, E, (1, 1)), fill(-tiny, 1, 1)), group_vector(memory, [ldexp(one(E), exponent(floatmax(E)) + 1 + exponent(tiny))])
         state, solution, solved = PathFollowing.linear_solve!!(state, lone, past_range, group_vector(memory, E[0]))
         @test !solved && state.sign == -1 && collect(solution) == E[-Inf]
+        # A finite system whose elimination overflows a pivot fails: its solution [1/2, 1/2] would come back as [1, 0].
+        huge = floatmax(E) / E(1.5)
+        overflowing = copyto!(group_array(memory, E, (2, 2)), E[huge huge; -huge huge])
+        @test !last(PathFollowing.group_solve!!(group_vector(memory, E[0, 0]), overflowing, group_vector(memory, E[huge, 0])))
+        # A zero column stays zero through the elimination, so its pivot is exactly zero and the solve fails.
+        for order in (1, 7)
+            zero_column = copyto!(group_array(memory, E, (order, order)), E[(column != cld(order, 2)) * (1 + (row == column)) for row in 1:order, column in 1:order])
+            @test !last(PathFollowing.group_solve!!(group_vector(memory, zeros(E, order)), zero_column, group_vector(memory, ones(E, order))))
+        end
+        # An empty system solves to an empty vector.
+        empty_solution, empty_solved = PathFollowing.group_solve!!(group_vector(memory, E[]), group_array(memory, E, (0, 0)), group_vector(memory, E[]))
+        @test empty_solved && isempty(empty_solution)
+    end
+
+    @testset "group_solve!! refuses sizes that do not match, an rhs in another memory, and arrays that share entries" begin
+        memory = host_memory(E)
+        # Partial pivoting swaps the rows here, so an rhs read from the pivot column, or past it, solves wrongly.
+        square, rhs = copyto!(group_array(memory, E, (2, 2)), E[1 3; 2 4]), group_vector(memory, E[1, 2])
+        @test_throws DimensionMismatch PathFollowing.group_solve!!(similar(rhs), group_array(memory, E, (2, 3)), rhs)
+        @test_throws DimensionMismatch PathFollowing.group_solve!!(group_vector(memory, E[0, 0, 0]), square, rhs)
+        @test_throws "lies in its matrix's memory" PathFollowing.group_solve!!(similar(rhs), square, group_vector(host_memory(E), E[1, 2]))
+        @test_throws "share entries" PathFollowing.group_solve!!(rhs, square, rhs)
+        @test_throws "share entries" PathFollowing.group_solve!!(view(square, :, 2), square, rhs)
+        @test_throws "share entries" PathFollowing.group_solve!!(similar(rhs), square, view(square, :, 1))
+        # The destination may lie in another memory: only the elimination reads `matrix`'s buffer.
+        solution, solved = PathFollowing.group_solve!!(group_vector(host_memory(E), E[0, 0]), square, rhs)
+        @test solved && collect(solution) ≈ E[1, 0]
     end
 
     @testset "group memory hands out its entries once, refuses a foreign type and a full buffer, and needs GroupLU" begin

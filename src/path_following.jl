@@ -609,8 +609,11 @@ function plan_serves(plan::EndpointPlan, pass!!::Any, flat::AbstractVector)::Boo
     return length(flat) == plan.width && length(ranges) == length(plan.ranges) && all(splat(==), zip(ranges, plan.ranges))
 end
 
-"""PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan`), its first step `opening_step`'s."""
-function plan_init(
+"""
+PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan`), its first step `opening_step`'s.
+`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
+"""
+@noinline function plan_init(
         problem::PathFollowing.CurveProblem,
         plan::EndpointPlan{<:Any, <:Any, E},
     )::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}} where {E <: Real}
@@ -624,8 +627,9 @@ its accepted steps, and `Ok(nothing)` there: its steps stop at the first crossin
 shows. `keep_going(logits, λ)` runs at each accepted point, and its `false` short of `precision` stops the trace:
 `Err(Halted())`. A failed step gives `Err(StepFailed)`. `report` sees each accepted step (`LoggedSteps`). Use only the
 returned tracer.
+`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
 """
-function landing_stop!!(
+@noinline function landing_stop!!(
         memory::PathFollowing.TraceMemory,
         tracer::T,
         precision::E,
@@ -658,8 +662,9 @@ iterate goes into `tracer.work.iterate`. A residual or Jacobian that is not fini
 solve `SingularCheck()`. The correction must settle under the trace's own corrector and in Gambit's norm: at most
 `tolerance` past `ulps` ulps of each strategy's rounding scale (`log_probability_corrections`). Then the check gives
 `Landed(correction)`, else `UnsettledCheck(correction)`, the correction's move in Gambit's norm.
+`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
 """
-function endpoint_check!!(
+@noinline function endpoint_check!!(
         memory::PathFollowing.TraceMemory,
         tracer::T,
         tolerance::E,

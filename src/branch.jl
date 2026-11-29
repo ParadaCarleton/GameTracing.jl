@@ -416,7 +416,11 @@ function trace_start(game::LogitGame, flat::AbstractVector{E}, pass_work::Any)::
     return appended(gain, zero(E))
 end
 
-function trace_start(game::LogitGame, flat::GroupVector{E}, pass_work::Any)::GroupVector{E} where {E <: Real}
+"""
+`trace_start` in group memory.
+`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
+"""
+@noinline function trace_start(game::LogitGame, flat::GroupVector{E}, pass_work::Any)::GroupVector{E} where {E <: Real}
     start = fill!(similar(flat, length(flat) + 1), zero(E))
     with_scratch(start_gaps!, group_memory(flat), view(start, eachindex(flat)), game, flat, pass_work)
     return start

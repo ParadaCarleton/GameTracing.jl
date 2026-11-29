@@ -1,6 +1,6 @@
 using ErrorTypes: unwrap
 using LinearAlgebra: Diagonal, I, det, dot, norm, opnorm, pinv
-using PathFollowing: PathFollowing
+using PathFollowing: PathFollowing, @into!!, GroupMatrix, GroupVector
 using Random: AbstractRNG, RandomDevice, Xoshiro
 using StaticArrays: SArray
 
@@ -60,16 +60,35 @@ function applied_matrix(frozen::Any, ::Type{E}, width::Integer)::Matrix{E} where
     return applied
 end
 
-"""Payoff gains `G = A p + b` with `p = logistic(logits)`, independent of the precision: the logit map `λ (A p + b)`."""
-struct LinearGainPass{E <: Real}
-    interaction::Matrix{E}
-    stand_alone::Vector{E}
+"""
+Payoff gains `G = A p + b` with `p = logistic(logits)`, independent of the precision: the logit map `λ (A p + b)`. A
+trace in group memory runs it on its group arrays, and with GPU arrays of `A` and `b` a GPU workgroup runs it.
+"""
+struct LinearGainPass{E <: Real, M <: AbstractMatrix{E}, V <: AbstractVector{E}}
+    interaction::M
+    stand_alone::V
+end
+
+function LinearGainPass(interaction::M, stand_alone::V)::LinearGainPass{E, M, V} where {E <: Real, M <: AbstractMatrix{E}, V <: AbstractVector{E}}
+    return LinearGainPass{E, M, V}(interaction, stand_alone)
 end
 
 # Each logit is one player's choice between two strategies.
-GameTracing.logit_ranges(pass::LinearGainPass)::Vector{UnitRange{Int}} = UnitRange.(eachindex(pass.stand_alone), eachindex(pass.stand_alone))
-# Each gain is its stand-alone term plus interaction weights on probabilities in (0, 1).
-GameTracing.gap_bound(pass::LinearGainPass)::Real = maximum(abs.(pass.stand_alone) .+ vec(sum(abs, pass.interaction; dims = 2)))
+GameTracing.logit_ranges(pass::LinearGainPass)::EqualRanges = EqualRanges(length(pass.stand_alone), 1)
+
+"""Each gain's stand-alone term plus its interaction weights on probabilities in (0, 1), the largest over the rows."""
+function GameTracing.gap_bound(pass::LinearGainPass{E})::E where {E <: Real}
+    bound = zero(E)
+    # A loop, so a GPU runs it.
+    for row in axes(pass.interaction, 1)
+        weights = zero(E)
+        for column in axes(pass.interaction, 2)
+            weights += abs(pass.interaction[row, column])
+        end
+        bound = max(bound, abs(pass.stand_alone[row]) + weights)
+    end
+    return bound
+end
 
 function (pass::LinearGainPass)(
         gain::G,
@@ -83,6 +102,33 @@ function (pass::LinearGainPass)(
     gain_slope .= pass.interaction .* transpose(stays .* (one(E) .- stays))
     fill!(gain_precision_slope, zero(E))
     return gain, gain_slope, gain_precision_slope
+end
+
+function (pass::LinearGainPass)(
+        gain::G,
+        gain_slope::S,
+        gain_precision_slope::P,
+        logits::GroupVector{E},
+        ::Real,
+    )::Tuple{G, S, P} where {E <: Real, G <: GroupVector{E}, S <: GroupMatrix{E}, P <: GroupVector{E}}
+    gain = @into!! gain .= linear_gain.(axes(gain, 1), (pass,), (logits,))
+    gain_slope = @into!! gain_slope .= pass.interaction .* logistic_slope.(transpose(logits))
+    return gain, gain_slope, fill!(gain_precision_slope, zero(E))
+end
+
+"""Gain `row` of `pass` (`LinearGainPass`) at `logits`: its row of `A p` in column order, plus its `b`."""
+function linear_gain(row::Integer, pass::LinearGainPass{E}, logits::AbstractVector{E})::E where {E <: Real}
+    total = zero(E)
+    for column in axes(pass.interaction, 2)
+        total += pass.interaction[row, column] * inv(one(E) + exp(-logits[column]))
+    end
+    return total + pass.stand_alone[row]
+end
+
+"""The slope `p (1 - p)` of the logistic `p` at `logit`."""
+function logistic_slope(logit::E)::E where {E <: Real}
+    probability = inv(one(E) + exp(-logit))
+    return probability * (one(E) - probability)
 end
 
 """One logit that gains `amplitude * logistic(logits - threshold)`: a coordination game whose branch folds back when `threshold` is large."""
@@ -109,12 +155,12 @@ function (pass::ThresholdPass)(
 end
 
 """A `LinearGainPass` whose gains shrink with the precision: `G = (A p + b) / sqrt(1 + (λ s)²)`, so `∂G/∂λ ≠ 0`."""
-struct DampedGainPass{E <: Real}
-    pass::LinearGainPass{E}
+struct DampedGainPass{E <: Real, L <: LinearGainPass{E}}
+    pass::L
     spread::E
 end
 
-GameTracing.logit_ranges(pass::DampedGainPass)::Vector{UnitRange{Int}} = GameTracing.logit_ranges(pass.pass)
+GameTracing.logit_ranges(pass::DampedGainPass)::EqualRanges = GameTracing.logit_ranges(pass.pass)
 # The damping is at most one.
 GameTracing.gap_bound(pass::DampedGainPass)::Real = GameTracing.gap_bound(pass.pass)
 
@@ -226,6 +272,41 @@ function (pass::NaNSlopePass)(
     gain, gain_slope, gain_precision_slope = pass.pass(gain, gain_slope, gain_precision_slope, logits, precision)
     precision >= pass.from && fill!(gain_slope, NaN32)
     return gain, gain_slope, gain_precision_slope
+end
+
+"""
+`pass` for a trace in group memory, on the host: it copies the logits out of the group arrays, runs `pass` on `Vector`s
+of its own work (`pass_workspace`), and copies the outputs in. A trace in a one-lane memory (`LoneLane`) so runs any pass.
+"""
+struct HostedPass{P}
+    pass::P
+end
+
+GameTracing.logit_ranges(hosted::HostedPass)::Union{Tuple, AbstractVector} = GameTracing.logit_ranges(hosted.pass)
+GameTracing.gap_bound(hosted::HostedPass)::Real = GameTracing.gap_bound(hosted.pass)
+
+function GameTracing.pass_workspace(hosted::HostedPass, logits::AbstractVector{E})::NamedTuple where {E <: Real}
+    width = length(logits)
+    return (;
+        pass = GameTracing.pass_workspace(hosted.pass, zeros(E, width)), logits = zeros(E, width), gain = zeros(E, width),
+        gain_slope = zeros(E, width, width), gain_precision_slope = zeros(E, width),
+    )
+end
+
+function (hosted::HostedPass)(
+        work::W,
+        gain::G,
+        gain_slope::S,
+        gain_precision_slope::P,
+        logits::AbstractVector,
+        precision::Real,
+    )::Tuple{W, G, S, P} where {W <: NamedTuple, G <: AbstractVector, S <: AbstractMatrix, P <: AbstractVector}
+    copyto!(work.logits, logits)
+    pass_work, host_gain, host_slope, host_precision_slope = GameTracing.run_pass!!(
+        hosted.pass, work.pass, work.gain, work.gain_slope, work.gain_precision_slope, work.logits, precision,
+    )
+    copied = (copyto!(gain, host_gain), copyto!(gain_slope, host_slope), copyto!(gain_precision_slope, host_precision_slope))
+    return (merge(work, (; pass = pass_work)), copied...)
 end
 
 """A pass that throws a caller's `ArgumentError` once the precision is positive."""
@@ -726,6 +807,11 @@ end
 
 """`players` random payoff tables of scale 3 from `rng`."""
 random_payoffs(rng::AbstractRNG, players::Integer)::Tuple = ntuple(RandomTable(rng, players), players)
+
+"""A random `LinearGainPass` of `width` players in `E`: standard normal stand-alone terms, interactions of row norm about 2."""
+function random_linear_pass(rng::AbstractRNG, width::Integer, ::Type{E})::LinearGainPass{E} where {E <: Real}
+    return LinearGainPass(E.(2 .* randn(rng, width, width) ./ sqrt(width)), E.(randn(rng, width)))
+end
 
 """
     random_swap(seed)

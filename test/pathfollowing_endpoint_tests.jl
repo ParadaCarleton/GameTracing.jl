@@ -1,5 +1,6 @@
 using ErrorTypes: is_error, unwrap, unwrap_error
-using PathFollowing: PathFollowing
+using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
+using PathFollowing: PathFollowing, GroupLU, GroupMemory, GroupVector, LoneLane, group_array, reset_memory!
 using Random: Xoshiro
 
 """
@@ -171,12 +172,14 @@ GameTracing.logit_ranges(::MisrangedGains)::Tuple{UnitRange{Int}} = (1:1,)
     @test_throws r"do not tile" trace_endpoint(LogitGame(MisrangedGains(linear), element(2)), 2, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
 end
 
-"""PathFollowing's endpoint check (`verified_landing`) of `game` at the point `[gaps; target]`, from a started tracer."""
+"""PathFollowing's endpoint check (`endpoint_check!!`) of `game` at the point `[gaps; target]`, from a started tracer."""
 function landed_at(game::LogitGame, gaps::AbstractVector{E}, settings::PathFollowingSettings{E})::TraceResult{E} where {E <: Real}
     problem = GameTracing.path_problem(game.pass!!, zero(gaps))
     tracer = unwrap(GameTracing.path_init(problem, settings, GameTracing.PositivePrecision(GameTracing.AcceptAll())))
     tracer.point .= [gaps; E(game.target_precision)]
-    return GameTracing.verified_landing(tracer, settings.endpoint_tolerance, settings.endpoint_ulps, (; label = :landed))
+    tracer, stop = GameTracing.endpoint_check!!(nothing, tracer, settings.endpoint_tolerance, settings.endpoint_ulps)
+    record = EndpointRecord(stop, tracer.steps, 0, tracer.step_length)
+    return traced_result(record, tracer.point, tracer.work.iterate, (; label = :landed))
 end
 
 @testset "the PathFollowing endpoint passes one more pinned Newton correction, or the trace fails ($element)" for element in (Float32, widen(Float32))
@@ -239,4 +242,118 @@ end
     # The correction moves the gap by 2⁻²⁰, the logit at λ = 2 by twice that: its Gambit's norm is the accuracy.
     accuracy = GameTracing.log_probability_change(element[1 // 2 + 1 // 2^20, 2], element[1 // 2, 2], (1:1,))
     @test near.steps == 3 && isapprox(near.logit_accuracy, accuracy; rtol = sqrt(eps(element)))
+end
+
+"""Zero logits of `width` in a new one-lane group memory of `floats` entries of `E` (`LoneLane`)."""
+function group_flat(::Type{E}, width::Integer, floats::Integer)::GroupVector{E} where {E <: Real}
+    memory = reset_memory!(GroupMemory(zeros(E, floats), zeros(Int, 1), 1, 1, LoneLane()))
+    return fill!(group_array(memory, E, (width,)), zero(E))
+end
+
+"""The `EndpointPlan` of `settings` for traces of `width` logits of `pass`, every corrected point accepted."""
+function accepting_plan(settings::PathFollowingSettings{E}, pass::Any, width::Integer)::EndpointPlan where {E <: Real}
+    return EndpointPlan(settings, pass, zeros(E, width + 1), GameTracing.PositivePrecision(GameTracing.AcceptAll()))
+end
+
+"""`endpoint_record!!` of `game` from `flat` under `plan`, as the `TraceResult` of `trace_endpoint` (`traced_result`)."""
+function recorded_result(game::LogitGame, flat::AbstractVector{E}, plan::EndpointPlan)::TraceResult{E} where {E <: Real}
+    point, iterate, record = endpoint_record!!(game, flat, plan)
+    return traced_result(record, collect(point), collect(iterate), (;))
+end
+
+"""`pass` for a trace in group memory: itself where it runs on group arrays (`LinearGainPass`), else on the host (`HostedPass`)."""
+group_pass(pass::LinearGainPass)::LinearGainPass = pass
+group_pass(pass::Any)::HostedPass = HostedPass(pass)
+
+@testset "endpoint_record!! traces as trace_endpoint on Vector storage, and within the settle bound in group memory ($element)" for element in (Float32, widen(Float32))
+    plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    wide = (; name = :wide_linear, pass = random_linear_pass(Xoshiro(15), 15, element), width = 15, target = element(4))
+    for (; name, pass, width, target) in [endpoint_cases(element); wide]
+        reference = unwrap(trace_endpoint(LogitGame(pass, target), width, plain))
+        vector = unwrap(recorded_result(LogitGame(pass, target), zeros(element, width), accepting_plan(plain, pass, width)))
+        @test (vector.logits, vector.steps, vector.logit_accuracy) == (reference.logits, reference.steps, reference.logit_accuracy)
+        hosted = group_pass(pass)
+        grouped_result = recorded_result(LogitGame(hosted, target), group_flat(element, width, 2048), accepting_plan(grouped, hosted, width))
+        @test !is_error(grouped_result)
+        is_error(grouped_result) && continue
+        difference = maximum(abs, unwrap(grouped_result).logits .- reference.logits)
+        within = difference <= settle_bound(plain.distance, pass, reference.logits)
+        within || @info "group memory moved the endpoint" name difference
+        @test within
+    end
+end
+
+@testset "endpoint_record!! fails as trace_endpoint at the start, at a zero target and past the step budget ($element)" for element in (Float32, widen(Float32))
+    linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    # A NaN gain shows in the start's gaps; a NaN slope only in the tangent's system; one step spends a budget of one.
+    cases = [
+        (LinearGainPass(zeros(element, 1, 1), element[NaN32]), 1, element(2), EndpointStop.NotFiniteGaps{element}(), STEP_BUDGET),
+        (NaNSlopePass(linear, 0), 2, element(2), EndpointStop.StepFailed(PathFollowing.StepFailure.NotFiniteStart{element}()), STEP_BUDGET),
+        (linear, 2, element(2), EndpointStop.StepFailed(PathFollowing.StepFailure.TooManySteps{element}()), 1),
+    ]
+    for (pass, width, target, stop, max_steps) in cases, (settings, flat) in ((plain, zeros(element, width)), (grouped, group_flat(element, width, 2048)))
+        budgeted = PathFollowingSettings{element}(; max_steps, settings.linear_solver)
+        point, iterate, record = endpoint_record!!(LogitGame(pass, target), flat, accepting_plan(budgeted, pass, width))
+        @test record.stop == stop
+        reference = unwrap_error(trace_endpoint(LogitGame(pass, target), width, PathFollowingSettings{element}(; max_steps)))
+        failure = unwrap_error(traced_result(record, collect(point), collect(iterate), (;)))
+        @test (failure.cause, failure.engine, failure.stop.steps) == (reference.cause, reference.engine, reference.stop.steps)
+        @test isequal(failure.stop.gaps, reference.stop.gaps) || flat isa GroupVector
+    end
+    # A zero target lands at the flat start, with no step.
+    for flat in (zeros(element, 2), group_flat(element, 2, 2048))
+        point, iterate, record = endpoint_record!!(LogitGame(linear, zero(element)), flat, accepting_plan(grouped, linear, 2))
+        @test (record.stop, record.steps, record.corrections) == (EndpointStop.Landed(zero(element)), 0, 0)
+        landed = unwrap(traced_result(record, collect(point), collect(iterate), (;)))
+        @test (landed.logits, landed.steps, landed.logit_accuracy) == (zeros(element, 2), 0, 0)
+    end
+end
+
+@testset "an EndpointPlan of equal ranges and GroupLU is isbits, of one type for every player count ($element)" for element in (Float32, widen(Float32))
+    grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    plans = [accepting_plan(grouped, random_linear_pass(Xoshiro(width), width, element), width) for width in 1:16]
+    @test all(isbits, plans)
+    @test allequal(typeof.(plans))
+end
+
+# One trace per one-lane workgroup, on the CPU backend: the arithmetic of a GPU trace, with no barrier to run.
+@kernel function endpoint_kernel!(points::AbstractMatrix{E}, records::AbstractVector, game::LogitGame, plan::EndpointPlan) where {E}
+    floats = @localmem E (512,)
+    cursor = @localmem Int (1,)
+    memory = reset_memory!(GroupMemory(floats, cursor, @index(Local, Linear), prod(@groupsize()), LoneLane()))
+    trace = @index(Group, Linear)
+    point, _, record = endpoint_record!!(game, fill!(group_array(memory, E, (size(points, 1) - 1,)), zero(E)), plan)
+    copyto!(view(points, :, trace), point)
+    records[trace] = record
+end
+
+@testset "a CPU-backend kernel of one-lane workgroups lands each game where trace_endpoint does ($element)" for element in (Float32, widen(Float32))
+    grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    backend = KernelAbstractions.CPU()
+    for (; pass, width, target) in endpoint_cases(element)[1:2]
+        hosted = group_pass(pass)
+        points, records = fill(element(NaN), width + 1, 2), Vector{EndpointRecord{element}}(undef, 2)
+        endpoint_kernel!(backend, 1)(points, records, LogitGame(hosted, target), accepting_plan(grouped, hosted, width); ndrange = 2)
+        KernelAbstractions.synchronize(backend)
+        reference = unwrap(trace_endpoint(LogitGame(pass, target), width, PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
+        for trace in 1:2
+            landed = unwrap(traced_result(records[trace], points[:, trace], points[:, trace], (;)))
+            @test maximum(abs, landed.logits .- reference.logits) <= settle_bound(grouped.distance, pass, reference.logits)
+        end
+    end
+end
+
+@testset "EqualRanges tiles its players' logits in order" begin
+    ranges = EqualRanges(3, 2)
+    @test ranges == [1:2, 3:4, 5:6] && size(ranges) == (3,) && isbits(ranges)
+    @test typeof(EqualRanges(16, 1)) == typeof(ranges)
+    @test GameTracing.checked_ranges(ranges, 6) === ranges
+    @test_throws r"do not tile" GameTracing.checked_ranges(ranges, 5)
+    @test_throws BoundsError ranges[4]
+    @test_throws "non-negative" EqualRanges(-1, 1)
+    @test_throws "non-negative" EqualRanges(1, -1)
+    @test isempty(EqualRanges(0, 2)) && EqualRanges(2, 0) == [1:0, 1:0]
 end

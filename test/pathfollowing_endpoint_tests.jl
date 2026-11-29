@@ -269,6 +269,19 @@ end
     @test Base.ispublic(GameTracing, :PositivePrecision) && Base.ispublic(GameTracing, :AcceptAll)
 end
 
+@testset "an endpoint plan's type follows from its settings' type, up to the step metric's distance ($element)" for element in (Float32, widen(Float32))
+    switched_off = (;
+        target_contraction = nothing, target_turn = nothing, orientation_check = nothing, split_check = nothing, max_refusals = 50,
+        distance = CorrectorDistance{element}(; target_correction = nothing),
+    )
+    for overrides in ((;), switched_off), (; pass) in endpoint_cases(element)
+        settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, overrides...)
+        # One concrete plan per metric type, Fisher or fixed weights: `engine_endpoint`'s call splits, so it boxes nothing.
+        plans = Base.uniontypes(Base.infer_return_type(accepting_plan, Tuple{typeof(settings), typeof(pass), Int}))
+        @test length(plans) <= 2 && all(isconcretetype, plans)
+    end
+end
+
 """`endpoint_record!!` of `game` from `flat` under `plan`, as the `TraceResult` of `trace_endpoint` (`traced_result`)."""
 function recorded_result(game::LogitGame, flat::AbstractVector{E}, plan::EndpointPlan)::TraceResult{E} where {E <: Real}
     point, iterate, record = endpoint_record!!(game, flat, plan)

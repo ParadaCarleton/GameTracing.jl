@@ -17,14 +17,15 @@ every strategy's change in log probability, past each strategy's `settle_ulps` u
 reach alike. The corrector settles once a correction moves the profile no more than `tolerance` (`LogProbabilitySettled`).
 Step control's target first correction is `target_correction`, or `nothing` to drop the term. A set target must lie
 above `tolerance` (`settle_tolerance`). Where a strategy leaves the support its log probability falls like `-λ`, and its
-corrections hold the steps short, as in Gambit.
+corrections hold the steps short, as in Gambit. The target's type `T` is a type parameter, so step control's type
+follows from the distance's.
 """
-struct CorrectorDistance{E <: Real}
+struct CorrectorDistance{E <: Real, T <: Union{Nothing, E}}
     tolerance::E
     settle_ulps::Int
-    target_correction::Union{Nothing, E}
-    function CorrectorDistance{E}(tolerance::E, settle_ulps::Int, target_correction::Union{Nothing, E})::CorrectorDistance{E} where {E <: Real}
-        return new{E}(settle_tolerance(tolerance, target_correction), settle_ulps, target_correction)
+    target_correction::T
+    function CorrectorDistance{E}(tolerance::E, settle_ulps::Int, target_correction::T)::CorrectorDistance{E, T} where {E <: Real, T <: Union{Nothing, E}}
+        return new{E, T}(settle_tolerance(tolerance, target_correction), settle_ulps, target_correction)
     end
 end
 
@@ -113,20 +114,26 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
   no more than `endpoint_tolerance` in Gambit's norm, past `endpoint_ulps` ulps of each strategy's rounding scale
   (`LogProbabilitySettled`, `endpoint_check!!`). The defaults
   are BifurcationKit's `logit_tolerance` and `settle_ulps`, so both engines bound `Traced.logit_accuracy` alike.
+
+Each setting that `nothing` can switch off takes its type from a type parameter. So the settings' type fixes the
+algorithm's (`path_algorithm`), up to the step metric's distance, which `trace_metric` reads at run time.
 """
-struct PathFollowingSettings{E <: Real, L} <: EngineSettings{E}
+struct PathFollowingSettings{
+        E <: Real, L, D <: CorrectorDistance{E}, C <: Union{Nothing, E}, U <: Union{Nothing, E},
+        O <: Union{Nothing, PathFollowing.DeterminantSign}, S <: Union{Nothing, PathFollowing.HalfStepCheck{E}}, R <: Union{Nothing, Int},
+    } <: EngineSettings{E}
     max_step::E
     max_steps::Int
-    distance::CorrectorDistance{E}
+    distance::D
     newton_iterations::Int
     contraction_limit::E
-    target_contraction::Union{Nothing, E}
-    target_turn::Union{Nothing, E}
+    target_contraction::C
+    target_turn::U
     max_step_growth::E
     reach::E
-    orientation_check::Union{Nothing, PathFollowing.DeterminantSign}
-    split_check::Union{Nothing, PathFollowing.HalfStepCheck{E}}
-    max_refusals::Union{Nothing, Int}
+    orientation_check::O
+    split_check::S
+    max_refusals::R
     min_step_ulps::Int
     min_step::E
     step_metric::TraceGeometry{E}
@@ -161,7 +168,7 @@ function PathFollowingSettings{E}(;
         endpoint_tolerance::Real = 1.0f-4,
         endpoint_ulps::Integer = 16,
     )::PathFollowingSettings{E, L} where {E <: Real, L}
-    return PathFollowingSettings{E, L}(
+    return PathFollowingSettings(
         E(max_step), PathFollowing.checked_limit(:max_steps, max_steps), distance, Int(newton_iterations),
         PathFollowing.contraction_limit_in(E, contraction_limit), optional_limit(E, target_contraction),
         optional_limit(E, target_turn), E(max_step_growth), PathFollowing.reach_in(E, reach), orientation_check,
@@ -258,7 +265,8 @@ PathFollowing's `PseudoArclength` for `settings` on `pass!!`'s game from `start 
 corrected points judged by `accept` (`PositivePrecision`) and its metric in the storage of `start` (`point_metric`). A
 static start, an isbits `accept` and `linear_solver = PathFollowing.StaticLU()` make it isbits. So do a Fisher step
 metric over isbits ranges (`EqualRanges`) and `linear_solver = PathFollowing.GroupLU()`: for a trace in group memory,
-pass a `Vector` start of the trace's length.
+pass a `Vector` start of the trace's length. The step metric's distance picks the metric's type at run time, so the
+algorithm infers as a union of one type per metric type (`metric_algorithm`).
 """
 function path_algorithm(
         settings::PathFollowingSettings{E},
@@ -268,6 +276,20 @@ function path_algorithm(
     )::PathFollowing.PseudoArclength where {E <: Real}
     width = length(start) - 1
     ranges = checked_ranges(logit_ranges(pass!!), width)
+    # PathFollowing measures the precision at target one, and has no PALC state weight to divide by.
+    return metric_algorithm(settings, ranges, point_metric(trace_metric(settings.step_metric, pass!!, width, one(E), one(E)), start), accept)
+end
+
+"""
+`path_algorithm` over the players' logit `ranges` with step `metric`, behind a function barrier: each metric type
+infers its own algorithm type.
+"""
+function metric_algorithm(
+        settings::PathFollowingSettings{E},
+        ranges::Any,
+        metric::PathFollowing.Metric,
+        accept::PositivePrecision,
+    )::PathFollowing.PseudoArclength where {E <: Real}
     measure = corrector_measure(settings.distance, ranges)
     return PathFollowing.PseudoArclength(;
         corrector = PathFollowing.Newton(;
@@ -280,8 +302,7 @@ function path_algorithm(
             settings.target_contraction, settings.distance.target_correction, settings.target_turn,
             settings.max_step_growth, settings.max_step, settings.reach,
         ),
-        # PathFollowing measures the precision at target one, and has no PALC state weight to divide by.
-        metric = point_metric(trace_metric(settings.step_metric, pass!!, width, one(E), one(E)), start),
+        metric,
         settings.orientation_check,
         settings.split_check,
         accept,
@@ -384,12 +405,12 @@ struct LoggedSteps end
 @doc (@doc LoggedSteps) struct QuietSteps end
 
 """Report the accepted step `step` to the point `point = [w; λ]`, the trace's `steps`-th, as `report` asks (`LoggedSteps`)."""
-function report_step(::LoggedSteps, point::AbstractVector, steps::Integer, step::PathFollowing.AcceptedStep)::Nothing
+function report_step!(::LoggedSteps, point::AbstractVector, steps::Integer, step::PathFollowing.AcceptedStep)::Nothing
     @debug "trace point" _group = :trace step = steps precision = last(point) step_length = step.step_length
     return nothing
 end
 
-report_step(::QuietSteps, ::AbstractVector, ::Integer, ::PathFollowing.AcceptedStep)::Nothing = nothing
+report_step!(::QuietSteps, ::AbstractVector, ::Integer, ::PathFollowing.AcceptedStep)::Nothing = nothing
 
 """
 `tracer`, in group `memory` or none (`nothing`), advanced by one accepted step that stops at precision `precision`
@@ -407,7 +428,7 @@ function budgeted_step!!(
     PathFollowing.limit_reached(max_steps, tracer.steps) && return tracer, Err(PathFollowing.StepFailure.TooManySteps{E}())
     coordinate = length(PathFollowing.stored_view(memory, tracer.point))
     tracer, stepped = PathFollowing.step!!(memory, tracer, PathFollowing.Bound(coordinate, precision))
-    is_error(stepped) || report_step(report, PathFollowing.stored_view(memory, tracer.point), tracer.steps, unwrap(stepped))
+    is_error(stepped) || report_step!(report, PathFollowing.stored_view(memory, tracer.point), tracer.steps, unwrap(stepped))
     return tracer, stepped
 end
 
@@ -787,14 +808,14 @@ function engine_endpoint(
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
     problem = path_problem(game.pass!!, zero(payoff_gaps(start)), start, pass_work)
     accept = PositivePrecision(callbacks.accept_corrected)
-    # No `plan` local: the settings pick its type at run time, so only `landed_endpoint` infers it.
+    # No `plan` local: the step metric's distance picks its type at run time, so it infers as a union of two.
     return landed_endpoint(problem, EndpointPlan(settings, game.pass!!, start, accept), start, E(game.target_precision), callbacks.keep_going, context)
 end
 
 """
-`trace_endpoint` of `problem` (`path_problem`) behind a function barrier on `plan`, whose type the settings pick at
-run time: its `StepFailure` at `start` (`plan_init`), or its landing at `target` (`landed_record!!`), checked. Each
-step is logged (`LoggedSteps`).
+`trace_endpoint` of `problem` (`path_problem`) behind a function barrier on `plan`, whose type the step metric's
+distance picks at run time: its `StepFailure` at `start` (`plan_init`), or its landing at `target`
+(`landed_record!!`), checked. Each step is logged (`LoggedSteps`).
 """
 function landed_endpoint(
         problem::PathFollowing.CurveProblem,

@@ -102,6 +102,41 @@ struct Tracer{E <: Real, V <: StoredVector{E}, P <: CurveProblem, A <: PseudoArc
     memory_tag::UInt
 end
 
+"""The invariant problem and algorithm of a trace."""
+struct StepSetup{P <: CurveProblem, A <: PseudoArclength}
+    problem::P
+    algorithm::A
+end
+
+"""The fields a step can change, without the trace's invariant setup."""
+struct StepState{E <: Real, V <: StoredVector{E}, M, T, W <: Workspace, L}
+    point::V
+    tangent::V
+    step_length::E
+    steps::Int
+    orientation::Int8
+    settle_error::E
+    metric::M
+    turn_metric::T
+    work::W
+    linear::L
+    memory_tag::UInt
+end
+
+"""Split `tracer` into its invariant setup and changing state."""
+function step_parts(tracer::Tracer)::Tuple{StepSetup, StepState}
+    setup = StepSetup(tracer.problem, tracer.algorithm)
+    state = StepState(tracer.point, tracer.tangent, tracer.step_length, tracer.steps, tracer.orientation,
+        tracer.settle_error, tracer.metric, tracer.turn_metric, tracer.work, tracer.linear, tracer.memory_tag)
+    return setup, state
+end
+
+"""Rebuild a tracer from `setup` and its current `state`."""
+function step_tracer(setup::StepSetup, state::StepState)::Tracer
+    return Tracer(setup.problem, setup.algorithm, state.point, state.tangent, state.step_length, state.steps,
+        state.orientation, state.settle_error, state.metric, state.turn_metric, state.work, state.linear, state.memory_tag)
+end
+
 """
     init(problem, algorithm; first_step)
 
@@ -138,7 +173,7 @@ function CommonSolve.init(
 end
 
 """Throw unless `memory` is the memory that `tracer` started in, by its tag (`memory_tag`)."""
-function check_memory(memory::TraceMemory, tracer::Tracer)::Nothing
+function check_memory(memory::TraceMemory, tracer::Union{Tracer, StepState})::Nothing
     memory_tag(memory) == tracer.memory_tag || throw(ArgumentError("a trace steps only in the group memory it started in"))
     return nothing
 end
@@ -165,9 +200,10 @@ valid_first_step(step::Real)::Bool = 0 < step < Inf
 """`tracer` with its unit tangent at its start, where `init` froze its metrics, or the `StepFailure` there."""
 function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
-    tracer, finite = evaluate!!(memory, tracer, viewed(tracer.point))
+    setup = StepSetup(tracer.problem, tracer.algorithm)
+    tracer, finite = evaluate!!(setup, memory, tracer, viewed(tracer.point))
     finite || return Err(StepFailure.NotFiniteStart{E}())
-    tracer, oriented = tangent_solve!!(memory, tracer, viewed(tracer.problem.direction))
+    tracer, oriented = tangent_solve!!(setup, memory, tracer, viewed(tracer.problem.direction))
     is_error(oriented) && return Err(StepFailure.SingularStart{E}())
     candidate = viewed(tracer.work.candidate)
     @reset tracer.tangent = stored(@into!!(viewed(tracer.tangent) .= candidate ./ metric_norm(viewed(tracer.metric), candidate)))
@@ -179,9 +215,9 @@ end
 `tracer` with `H` and its Jacobian at `point` in its work arrays (`CurveProblem`'s `system!!`), and whether both are
 finite. A system that returns arrays of other types than it got throws an `ArgumentError`.
 """
-function evaluate!!(memory::TraceMemory, tracer::T, point::AbstractVector)::Tuple{T, Bool} where {T <: Tracer}
+function evaluate!!(setup::StepSetup, memory::TraceMemory, tracer::T, point::AbstractVector)::Tuple{T, Bool} where {T <: Union{Tracer, StepState}}
     given_residual, given_jacobian = stored_view(memory, tracer.work.residual), stored_view(memory, tracer.work.jacobian)
-    residual, jacobian = tracer.problem.system!!(given_residual, given_jacobian, point)
+    residual, jacobian = setup.problem.system!!(given_residual, given_jacobian, point)
     # Folded away when the types match, as they must for the tracer to keep its type.
     residual isa typeof(given_residual) && jacobian isa typeof(given_jacobian) || throw(
         ArgumentError(lazy"system!! must return its residual and Jacobian as a $(typeof(given_residual)) and a $(typeof(given_jacobian))")
@@ -216,12 +252,13 @@ point, and so does the `min_step` floor (`ShortStep`). A retry no shorter than t
 the bound.
 A tracer in group memory takes its `GroupMemory` first; any other takes none.
 """
-function step!!(
+function step_state!!(
         memory::TraceMemory,
+        setup::StepSetup,
         tracer::T,
         bound::Union{Nothing, Bound{E}} = nothing,
-    )::Tuple{T, Result{AcceptedStep{E}, StepFailure.Type{E}}} where {E <: Real, T <: Tracer{E}}
-    (; algorithm) = tracer
+    )::Tuple{T, Result{AcceptedStep{E}, StepFailure.Type{E}}} where {E <: Real, T <: StepState{E}}
+    (; algorithm) = setup
     check_memory(memory, tracer)
     viewed = Base.Fix1(stored_view, memory)
     on_bound(bound, viewed(tracer.point)) && throw(ArgumentError(lazy"the point lies on the bound $bound"))
@@ -238,12 +275,12 @@ function step!!(
         end
         short_step(algorithm.min_step, point, tangent, tracer.step_length) && return tracer, Err(StepFailure.ShortStep{E}(last_refusal, refusals))
         lands = reaches(bound, point, viewed(tracer.work.predicted))
-        tracer, taken = lands ? cut_predictor!!(memory, tracer, bound) : (tracer, tracer.step_length)
-        tracer, attempt = attempt_step!!(memory, tracer, bound, lands, taken)
+        tracer, taken = lands ? cut_predictor!!(setup, memory, tracer, bound) : (tracer, tracer.step_length)
+        tracer, attempt = attempt_step!!(setup, memory, tracer, bound, lands, taken)
         if attempt.refusal == NoRefusal
             # A predictor can move a coordinate near zero while the corrector puts it back; a landing moves onto the bound.
             !lands && unresolved(point, viewed(tracer.work.iterate), algorithm.min_step_ulps) && return tracer, Err(StepFailure.Unmoved{E}(last_refusal, refusals))
-            tracer = accept_point!!(memory, tracer, attempt, taken)
+            tracer = accept_point!!(setup, memory, tracer, attempt, taken)
             return tracer, Ok(AcceptedStep(taken, attempt.iterations, refusals, attempt.contraction, attempt.first_correction, attempt.turn))
         end
         last_refusal = attempt.refusal
@@ -257,6 +294,13 @@ function step!!(
         shorter = tracer.step_length < taken
     end
     return tracer, Err(StepFailure.Unresolved{E}(last_refusal, refusals))
+end
+
+"""Advance `tracer` and return its replacement and step outcome."""
+function step!!(memory::TraceMemory, tracer::T, bound::Union{Nothing, Bound{E}} = nothing)::Tuple{T, Result{AcceptedStep{E}, StepFailure.Type{E}}} where {E <: Real, T <: Tracer{E}}
+    setup, state = step_parts(tracer)
+    state, outcome = step_state!!(memory, setup, state, bound)
+    return step_tracer(setup, state), outcome
 end
 
 function step!!(tracer::T, bound::Union{Nothing, Bound{E}} = nothing)::Tuple{T, Result{AcceptedStep{E}, StepFailure.Type{E}}} where {E <: Real, T <: Tracer{E}}
@@ -300,7 +344,7 @@ end
 Cut the predictor where its line from the point meets `bound`, and border the corrector's system with the bound's
 coordinate. The cut predictor's length in the step metric.
 """
-function cut_predictor!!(memory::TraceMemory, tracer::T, bound::Bound{E})::Tuple{T, E} where {E <: Real, T <: Tracer{E}}
+function cut_predictor!!(setup::StepSetup, memory::TraceMemory, tracer::T, bound::Bound{E})::Tuple{T, E} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     (; coordinate, value) = bound
     viewed = Base.Fix1(stored_view, memory)
     point, tangent = viewed(tracer.point), viewed(tracer.tangent)
@@ -317,11 +361,11 @@ end
 After a correction against `bound`: a landing (`lands`) keeps the bound's value exactly; else whether the corrected
 point went past the bound.
 """
-function past_bound!!(::TraceMemory, tracer::T, ::Nothing, ::Bool)::Tuple{T, Bool} where {T <: Tracer}
+function past_bound!!(setup::StepSetup, ::TraceMemory, tracer::T, ::Nothing, ::Bool)::Tuple{T, Bool} where {T <: Union{Tracer, StepState}}
     return tracer, false
 end
 
-function past_bound!!(memory::TraceMemory, tracer::T, bound::Bound{E}, lands::Bool)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
+function past_bound!!(setup::StepSetup, memory::TraceMemory, tracer::T, bound::Bound{E}, lands::Bool)::Tuple{T, Bool} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     viewed = Base.Fix1(stored_view, memory)
     if lands
         # The bordered row holds the coordinate at the value; this drops the solves' rounding.
@@ -338,29 +382,29 @@ Correct the predictor, `taken` long, then test the corrected point: its distance
 landing (`lands`) holds its row from `cut_predictor!!`; any other attempt borders with the tangent.
 """
 function attempt_step!!(
-        memory::TraceMemory, tracer::T, bound::Union{Nothing, Bound{E}}, lands::Bool, taken::E,
-    )::Tuple{T, Attempt{E}} where {E <: Real, T <: Tracer{E}}
-    (; algorithm) = tracer
+        setup::StepSetup, memory::TraceMemory, tracer::T, bound::Union{Nothing, Bound{E}}, lands::Bool, taken::E,
+    )::Tuple{T, Attempt{E}} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
+    (; algorithm) = setup
     viewed = Base.Fix1(stored_view, memory)
     if !lands
         @reset tracer.work.row = stored(metric_apply!!(viewed(tracer.work.row), viewed(tracer.metric), viewed(tracer.tangent)))
     end
-    tracer, corrected = correct!!(memory, tracer)
+    tracer, corrected = correct!!(setup, memory, tracer)
     corrected.refusal == NoRefusal || return tracer, corrected
-    far_from_predictor(memory, tracer, taken) && return tracer, refused(E, FarFromPredictor)
-    tracer, past = past_bound!!(memory, tracer, bound, lands)
+    far_from_predictor(setup, memory, tracer, taken) && return tracer, refused(E, FarFromPredictor)
+    tracer, past = past_bound!!(setup, memory, tracer, bound, lands)
     past && return tracer, refused(E, PastBound)
     algorithm.accept(viewed(tracer.point), viewed(tracer.work.predicted), viewed(tracer.work.iterate)) || return tracer, refused(E, AcceptRefused)
-    tracer, finite = evaluate!!(memory, tracer, viewed(tracer.work.iterate))
+    tracer, finite = evaluate!!(setup, memory, tracer, viewed(tracer.work.iterate))
     finite || return tracer, refused(E, NotFiniteResidual)
-    tracer, oriented = tangent_solve!!(memory, tracer, viewed(tracer.tangent))
+    tracer, oriented = tangent_solve!!(setup, memory, tracer, viewed(tracer.tangent))
     is_error(oriented) && return tracer, refused(E, SingularSystem)
     turn = metric_angle(viewed(tracer.turn_metric), viewed(tracer.work.scratch), viewed(tracer.tangent), viewed(tracer.work.candidate))
     factor = step_factor(algorithm.step_control, corrected.contraction, corrected.first_correction, turn)
     factor > algorithm.step_control.refusal_factor && return tracer, refused(E, TooFast, factor)
     orientation = unwrap(oriented)
     flip_refused(algorithm.orientation_check, tracer.orientation, orientation) && return tracer, refused(E, OrientationFlip)
-    tracer, split = split_refused!!(memory, tracer, algorithm.split_check, factor, bound, lands, taken)
+    tracer, split = split_refused!!(setup, memory, tracer, algorithm.split_check, factor, bound, lands, taken)
     split && return tracer, refused(E, SplitMismatch)
     return tracer, Attempt{E}(NoRefusal, corrected.iterations, corrected.contraction, corrected.first_correction, turn, factor, orientation)
 end
@@ -371,7 +415,7 @@ without a check or under its trigger. Else the two half steps (`half_steps!!`) m
 point within the check's tolerance, in `Newton`'s `distance`. The corrected point, its tangent in `work.candidate` and
 `work.previous` come back as they were.
 """
-function split_refused!!(::TraceMemory, tracer::T, ::Nothing, ::Real, ::Any, ::Bool, ::Real)::Tuple{T, Bool} where {T <: Tracer}
+function split_refused!!(setup::StepSetup, ::TraceMemory, tracer::T, ::Nothing, ::Real, ::Any, ::Bool, ::Real)::Tuple{T, Bool} where {T <: Union{Tracer, StepState}}
     return tracer, false
 end
 
@@ -381,17 +425,17 @@ end
 end
 
 function split_refused!!(
-        memory::TraceMemory, tracer::T, check::HalfStepCheck{E}, factor::E, bound::Union{Nothing, Bound{E}}, lands::Bool, taken::E,
-    )::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
+        setup::StepSetup, memory::TraceMemory, tracer::T, check::HalfStepCheck{E}, factor::E, bound::Union{Nothing, Bound{E}}, lands::Bool, taken::E,
+    )::Tuple{T, Bool} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     split_fires(check, factor) || return tracer, false
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.split_point = stored(@into!!(viewed(tracer.work.split_point) .= viewed(tracer.work.iterate)))
     @reset tracer.work.split_tangent = stored(@into!!(viewed(tracer.work.split_tangent) .= viewed(tracer.work.candidate)))
     @reset tracer.work.split_previous = stored(@into!!(viewed(tracer.work.split_previous) .= viewed(tracer.work.previous)))
-    tracer, halves = half_steps!!(memory, tracer, lands ? bound : nothing, taken)
+    tracer, halves = half_steps!!(setup, memory, tracer, lands ? bound : nothing, taken)
     # Negated so a NaN distance refuses; a failed half step never reaches the distance.
-    distance = tracer.algorithm.corrector.distance
-    refuses = !(halves && correction_length(memory, distance, tracer, viewed(tracer.work.iterate), viewed(tracer.work.split_point)) <= check.tolerance)
+    distance = setup.algorithm.corrector.distance
+    refuses = !(halves && correction_length(setup, memory, distance, tracer, viewed(tracer.work.iterate), viewed(tracer.work.split_point)) <= check.tolerance)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.work.split_point)))
     @reset tracer.work.candidate = stored(@into!!(viewed(tracer.work.candidate) .= viewed(tracer.work.split_tangent)))
     @reset tracer.work.previous = stored(@into!!(viewed(tracer.work.previous) .= viewed(tracer.work.split_previous)))
@@ -404,19 +448,19 @@ the first corrects at the half predictor, and the second predicts along that poi
 corrects there. Whether both converged, the second's point in `work.iterate`. `landing` is the step's `Bound` when it
 lands there.
 """
-function half_steps!!(memory::TraceMemory, tracer::T, landing::Union{Nothing, Bound{E}}, taken::E)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
+function half_steps!!(setup::StepSetup, memory::TraceMemory, tracer::T, landing::Union{Nothing, Bound{E}}, taken::E)::Tuple{T, Bool} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     viewed = Base.Fix1(stored_view, memory)
     point, tangent, metric = viewed(tracer.point), viewed(tracer.tangent), viewed(tracer.metric)
     @reset tracer.work.predicted = stored(@into!!(viewed(tracer.work.predicted) .= point .+ (taken / 2) .* tangent))
     @reset tracer.work.row = stored(metric_apply!!(viewed(tracer.work.row), metric, tangent))
-    tracer, corrected = correct!!(memory, tracer)
+    tracer, corrected = correct!!(setup, memory, tracer)
     corrected.refusal == NoRefusal || return tracer, false
-    tracer, finite = evaluate!!(memory, tracer, viewed(tracer.work.iterate))
+    tracer, finite = evaluate!!(setup, memory, tracer, viewed(tracer.work.iterate))
     finite || return tracer, false
-    tracer, oriented = tangent_solve!!(memory, tracer, tangent)
+    tracer, oriented = tangent_solve!!(setup, memory, tracer, tangent)
     is_error(oriented) && return tracer, false
-    tracer = to_hyperplane!!(memory, tracer, landing, taken)
-    tracer, corrected = correct!!(memory, tracer)
+    tracer = to_hyperplane!!(setup, memory, tracer, landing, taken)
+    tracer, corrected = correct!!(setup, memory, tracer)
     return tracer, corrected.refusal == NoRefusal
 end
 
@@ -424,7 +468,7 @@ end
 Predict along `work.candidate` from `work.iterate` to a step's hyperplane, and border with its normal: through the
 predictor `taken` long and normal to the tangent, or the coordinate of a `Bound` the step lands on, at its value.
 """
-function to_hyperplane!!(memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T where {E <: Real, T <: Tracer{E}}
+function to_hyperplane!!(setup::StepSetup, memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     viewed = Base.Fix1(stored_view, memory)
     point, tangent, metric = viewed(tracer.point), viewed(tracer.tangent), viewed(tracer.metric)
     iterate, candidate = viewed(tracer.work.iterate), viewed(tracer.work.candidate)
@@ -435,7 +479,7 @@ function to_hyperplane!!(memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T
     return tracer
 end
 
-function to_hyperplane!!(memory::TraceMemory, tracer::T, bound::Bound{E}, ::E)::T where {E <: Real, T <: Tracer{E}}
+function to_hyperplane!!(setup::StepSetup, memory::TraceMemory, tracer::T, bound::Bound{E}, ::E)::T where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     (; coordinate, value) = bound
     viewed = Base.Fix1(stored_view, memory)
     iterate, candidate = viewed(tracer.work.iterate), viewed(tracer.work.candidate)
@@ -455,24 +499,24 @@ Newton's method from the predictor `x̂` on `[H(x); r ⋅ (x - x̂)] = 0`, `r = 
 `work.iterate`. An `Attempt` with the iterations, the contraction and the first correction once `converged` holds,
 else its refusal.
 """
-function correct!!(memory::TraceMemory, tracer::T)::Tuple{T, Attempt{E}} where {E <: Real, T <: Tracer{E}}
-    (; corrector, step_control) = tracer.algorithm
+function correct!!(setup::StepSetup, memory::TraceMemory, tracer::T)::Tuple{T, Attempt{E}} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
+    (; corrector, step_control) = setup.algorithm
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.work.predicted)))
     before, first_correction, contraction = E(NaN32), E(NaN32), E(NaN32)
     for iteration in 1:corrector.max_iterations
-        tracer, finite = evaluate!!(memory, tracer, viewed(tracer.work.iterate))
+        tracer, finite = evaluate!!(setup, memory, tracer, viewed(tracer.work.iterate))
         finite || return tracer, refused(E, NotFiniteResidual)
         work = viewed(tracer.work)
         bordered = border!!(work.bordered, work.jacobian, work.row)
         rhs = negated_stack!!(work.rhs, work.residual, row_offset(work.row, work.predicted, work.iterate))
-        tracer, solved = bordered_solve!!(memory, tracer, stored(bordered), stored(rhs))
+        tracer, solved = bordered_solve!!(setup, memory, tracer, stored(bordered), stored(rhs))
         solved || return tracer, refused(E, SingularSystem)
         @reset tracer.work.previous = stored(@into!!(viewed(tracer.work.previous) .= viewed(tracer.work.iterate)))
         iterate = viewed(tracer.work.iterate)
         @reset tracer.work.iterate = stored(@into!!(iterate .= iterate .+ viewed(tracer.work.candidate)))
         previous, iterate = viewed(tracer.work.previous), viewed(tracer.work.iterate)
-        correction = correction_length(memory, corrector.distance, tracer, previous, iterate)
+        correction = correction_length(setup, memory, corrector.distance, tracer, previous, iterate)
         if iteration == 1
             first_correction = correction
         elseif iteration == 2
@@ -500,12 +544,13 @@ whatever its Jacobian. The refusal is `NotFiniteResidual` where `H` or its Jacob
 where the solve fails, and `NoRefusal` otherwise. The point and the step stay as they were. Use only the returned tracer.
 """
 function pinned_correction!!(memory::TraceMemory, tracer::T, coordinate::Integer)::Tuple{T, Refusal} where {E <: Real, T <: Tracer{E}}
+    setup = StepSetup(tracer.problem, tracer.algorithm)
     check_memory(memory, tracer)
     viewed = Base.Fix1(stored_view, memory)
     point = viewed(tracer.point)
     # Constant message: a GPU cannot build an interpolated one.
     checkindex(Bool, eachindex(point), coordinate) || throw(ArgumentError("the pinned coordinate lies among the point's"))
-    tracer, finite = evaluate!!(memory, tracer, point)
+    tracer, finite = evaluate!!(setup, memory, tracer, point)
     finite || return tracer, NotFiniteResidual
     if all(iszero, viewed(tracer.work.residual))
         @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= point))
@@ -514,7 +559,7 @@ function pinned_correction!!(memory::TraceMemory, tracer::T, coordinate::Integer
     @reset tracer.work.row = stored(unit!!(viewed(tracer.work.row), coordinate))
     work = viewed(tracer.work)
     bordered, rhs = border!!(work.bordered, work.jacobian, work.row), negated_stack!!(work.rhs, work.residual, zero(E))
-    tracer, solved = bordered_solve!!(memory, tracer, stored(bordered), stored(rhs))
+    tracer, solved = bordered_solve!!(setup, memory, tracer, stored(bordered), stored(rhs))
     solved || return tracer, SingularSystem
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= point .+ viewed(tracer.work.candidate)))
     return tracer, NoRefusal
@@ -528,8 +573,8 @@ end
 The corrector's estimate of the error left at `to`, one correction from `from`: that correction's length
 (`correction_length`), which its convergence test holds under its tolerance (`Newton`, `contraction_limit`).
 """
-function settle_error(memory::TraceMemory, tracer::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
-    return correction_length(memory, tracer.algorithm.corrector.distance, tracer, from, to)
+function settle_error(setup::StepSetup, memory::TraceMemory, tracer::Union{Tracer{E}, StepState{E}}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
+    return correction_length(setup, memory, setup.algorithm.corrector.distance, tracer, from, to)
 end
 
 """
@@ -538,21 +583,21 @@ metric, by more than the corrector's noise. The noise is the move, in Newton's `
 the start and of the point (`settle_error`). A NaN move is far.
 A move that `distance` measures as zero passes, by intent: in GameTracing such a move leaves every strategy unchanged.
 """
-function far_from_predictor(memory::TraceMemory, tracer::Tracer{E}, taken::E)::Bool where {E <: Real}
-    (; algorithm) = tracer
+function far_from_predictor(setup::StepSetup, memory::TraceMemory, tracer::Union{Tracer{E}, StepState{E}}, taken::E)::Bool where {E <: Real}
+    (; algorithm) = setup
     viewed = Base.Fix1(stored_view, memory)
     predicted, iterate = viewed(tracer.work.predicted), viewed(tracer.work.iterate)
     metric_distance(viewed(tracer.metric), viewed(tracer.work.scratch), predicted, iterate) <= algorithm.step_control.reach * taken && return false
-    noise = tracer.settle_error + settle_error(memory, tracer, viewed(tracer.work.previous), iterate)
-    return !(correction_length(memory, algorithm.corrector.distance, tracer, predicted, iterate) <= noise)
+    noise = tracer.settle_error + settle_error(setup, memory, tracer, viewed(tracer.work.previous), iterate)
+    return !(correction_length(setup, memory, algorithm.corrector.distance, tracer, predicted, iterate) <= noise)
 end
 
 """A correction's length from `from` to `to`: `tracer`'s step metric norm, or the corrector's own `distance`."""
-function correction_length(memory::TraceMemory, ::MetricDistance, tracer::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
+function correction_length(setup::StepSetup, memory::TraceMemory, ::MetricDistance, tracer::Union{Tracer{E}, StepState{E}}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
     return metric_distance(stored_view(memory, tracer.metric), stored_view(memory, tracer.work.scratch), from, to)
 end
 
-function correction_length(::TraceMemory, distance::Any, ::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
+function correction_length(setup::StepSetup, ::TraceMemory, distance::Any, ::Union{Tracer{E}, StepState{E}}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
     return E(distance(from, to))
 end
 
@@ -561,18 +606,18 @@ The tangent at the point whose Jacobian `work.jacobian` holds, into `work.candid
 `[J; (M previous)ᵀ] t = [0; 1]` with `M` the turn metric, so `⟨t, previous⟩` is one, positive. The orientation sign
 at that tangent (`orientation_sign!`), or `none` when the solve fails.
 """
-function tangent_solve!!(memory::TraceMemory, tracer::T, previous::AbstractVector{E})::Tuple{T, Option{Int8}} where {E <: Real, T <: Tracer{E}}
+function tangent_solve!!(setup::StepSetup, memory::TraceMemory, tracer::T, previous::AbstractVector{E})::Tuple{T, Option{Int8}} where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.row = stored(metric_apply!!(viewed(tracer.work.row), viewed(tracer.turn_metric), previous))
     work = viewed(tracer.work)
     bordered, rhs = border!!(work.bordered, work.jacobian, work.row), unit!!(work.rhs, lastindex(work.rhs))
-    tracer, solved = bordered_solve!!(memory, tracer, stored(bordered), stored(rhs))
+    tracer, solved = bordered_solve!!(setup, memory, tracer, stored(bordered), stored(rhs))
     solved || return tracer, none(Int8)
-    return tracer, some(orientation_sign!(tracer.linear, tracer.algorithm.orientation_check, viewed(tracer.work)))
+    return tracer, some(orientation_sign!(tracer.linear, setup.algorithm.orientation_check, viewed(tracer.work)))
 end
 
 """Solve `bordered \\ rhs`, both as stored (`stored`), into `work.candidate`; whether it succeeded with a finite solution."""
-function bordered_solve!!(memory::TraceMemory, tracer::T, bordered::StoredMatrix, rhs::StoredVector)::Tuple{T, Bool} where {T <: Tracer}
+function bordered_solve!!(setup::StepSetup, memory::TraceMemory, tracer::T, bordered::StoredMatrix, rhs::StoredVector)::Tuple{T, Bool} where {T <: Union{Tracer, StepState}}
     viewed = Base.Fix1(stored_view, memory)
     linear, candidate, solved = linear_solve!!(tracer.linear, viewed(bordered), viewed(rhs), viewed(tracer.work.candidate))
     @reset tracer.linear = linear
@@ -614,18 +659,27 @@ end
 Move `tracer` to `attempt`'s corrected point with the new tangent and orientation, freeze both metrics there and size
 the next step from the predictor's length `taken`.
 """
-function accept_point!!(memory::TraceMemory, tracer::T, attempt::Attempt{E}, taken::E)::T where {E <: Real, T <: Tracer{E}}
-    (; max_step_growth, max_step) = tracer.algorithm.step_control
+function accept_point!!(setup::StepSetup, memory::TraceMemory, tracer::T, attempt::Attempt{E}, taken::E)::T where {E <: Real, T <: Union{Tracer{E}, StepState{E}}}
+    (; max_step_growth, max_step) = setup.algorithm.step_control
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.point = stored(@into!!(viewed(tracer.point) .= viewed(tracer.work.iterate)))
     @reset tracer.orientation = attempt.orientation
     @reset tracer.metric = stored(freeze_metric!!(viewed(tracer.metric), viewed(tracer.point)))
     @reset tracer.turn_metric = stored(freeze_metric!!(viewed(tracer.turn_metric), viewed(tracer.point)))
     # Measured after the freeze, as the next reach check measures. Only `correct!!` writes `previous`: the iterate before.
-    @reset tracer.settle_error = settle_error(memory, tracer, viewed(tracer.work.previous), viewed(tracer.point))
+    @reset tracer.settle_error = settle_error(setup, memory, tracer, viewed(tracer.work.previous), viewed(tracer.point))
     candidate = viewed(tracer.work.candidate)
     @reset tracer.tangent = stored(@into!!(viewed(tracer.tangent) .= candidate ./ metric_norm(viewed(tracer.metric), candidate)))
     @reset tracer.step_length = min(taken / max(attempt.factor, inv(max_step_growth)), max_step)
     @reset tracer.steps = tracer.steps + 1
     return tracer
 end
+
+"""Measure the correction error using `tracer`'s setup."""
+settle_error(memory::TraceMemory, tracer::Tracer, from::AbstractVector, to::AbstractVector) = settle_error(StepSetup(tracer.problem, tracer.algorithm), memory, tracer, from, to)
+
+"""Check the predictor distance using `tracer`'s setup."""
+far_from_predictor(memory::TraceMemory, tracer::Tracer, taken::Real) = far_from_predictor(StepSetup(tracer.problem, tracer.algorithm), memory, tracer, taken)
+
+"""Run the split check using `tracer`'s setup."""
+split_refused!!(memory::TraceMemory, tracer::Tracer, check::Any, factor::Real, bound::Any, lands::Bool, taken::Real) = split_refused!!(StepSetup(tracer.problem, tracer.algorithm), memory, tracer, check, factor, bound, lands, taken)

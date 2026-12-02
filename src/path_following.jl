@@ -425,11 +425,25 @@ function budgeted_step!!(
         max_steps::Integer,
         report::Union{LoggedSteps, QuietSteps},
     )::Tuple{T, Result{PathFollowing.AcceptedStep{E}, PathFollowing.StepFailure.Type{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
-    PathFollowing.limit_reached(max_steps, tracer.steps) && return tracer, Err(PathFollowing.StepFailure.TooManySteps{E}())
-    coordinate = length(PathFollowing.stored_view(memory, tracer.point))
-    tracer, stepped = PathFollowing.step!!(memory, tracer, PathFollowing.Bound(coordinate, precision))
-    is_error(stepped) || report_step!(report, PathFollowing.stored_view(memory, tracer.point), tracer.steps, unwrap(stepped))
-    return tracer, stepped
+    setup, state = PathFollowing.step_parts(tracer)
+    state, stepped = budgeted_step!!(memory, setup, state, precision, max_steps, report)
+    return PathFollowing.step_tracer(setup, state), stepped
+end
+
+"""Advance `state` under `setup` and report its accepted step."""
+function budgeted_step!!(
+        memory::PathFollowing.TraceMemory,
+        setup::PathFollowing.StepSetup,
+        state::S,
+        precision::E,
+        max_steps::Integer,
+        report::Union{LoggedSteps, QuietSteps},
+    )::Tuple{S, Result{PathFollowing.AcceptedStep{E}, PathFollowing.StepFailure.Type{E}}} where {E <: Real, S <: PathFollowing.StepState{E}}
+    PathFollowing.limit_reached(max_steps, state.steps) && return state, Err(PathFollowing.StepFailure.TooManySteps{E}())
+    coordinate = length(PathFollowing.stored_view(memory, state.point))
+    state, stepped = PathFollowing.step_state!!(memory, setup, state, PathFollowing.Bound(coordinate, precision))
+    is_error(stepped) || report_step!(report, PathFollowing.stored_view(memory, state.point), state.steps, unwrap(stepped))
+    return state, stepped
 end
 
 """
@@ -638,17 +652,18 @@ returned tracer.
         report::Union{LoggedSteps, QuietSteps},
     )::Tuple{T, Int, Result{Nothing, EndpointStop.Type{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
     viewed = Base.Fix1(PathFollowing.stored_view, memory)
+    setup, state = PathFollowing.step_parts(tracer)
     corrections = 0
-    while last(viewed(tracer.point)) < precision
-        tracer, stepped = budgeted_step!!(memory, tracer, precision, max_steps, report)
-        is_error(stepped) && return tracer, corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped)))
+    while last(viewed(state.point)) < precision
+        state, stepped = budgeted_step!!(memory, setup, state, precision, max_steps, report)
+        is_error(stepped) && return PathFollowing.step_tracer(setup, state), corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped)))
         corrections += unwrap(stepped).iterations
-        point = viewed(tracer.point)
+        point = viewed(state.point)
         if !kept_going(keep_going, point) && last(point) < precision
-            return tracer, corrections, Err(EndpointStop.Halted{E}())
+            return PathFollowing.step_tracer(setup, state), corrections, Err(EndpointStop.Halted{E}())
         end
     end
-    return tracer, corrections, Ok(nothing)
+    return PathFollowing.step_tracer(setup, state), corrections, Ok(nothing)
 end
 
 """Whether `keep_going` lets a trace go on from the accepted point `point = [w; λ]`, from its logits."""

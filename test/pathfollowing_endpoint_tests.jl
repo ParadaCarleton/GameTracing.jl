@@ -62,6 +62,21 @@ function (stop::RecordedStop)(::AbstractVector, precision::Real)::Bool
     return precision < stop.limit
 end
 
+@testset "quiet and logged landing loops return the same tracer and stop ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1 // 20))
+    for (target, max_steps, limit) in ((zero(element), STEP_BUDGET, element(2)), (element(2), STEP_BUDGET, element(3)),
+            (element(2), 1, element(3)), (element(2), STEP_BUDGET, element(1 // 2)))
+        results = map((GameTracing.LoggedSteps(), GameTracing.QuietSteps())) do report
+            tracer = unwrap(GameTracing.path_init(GameTracing.path_problem(pass, zeros(element, 2)), settings, GameTracing.PositivePrecision(GameTracing.AcceptAll())))
+            stop = RecordedStop(limit, element[])
+            tracer, corrections, result = GameTracing.landing_stop!!(nothing, tracer, target, max_steps, stop, report)
+            return (copy(tracer.point), copy(tracer.tangent), tracer.steps, tracer.step_length, corrections, result, stop.precisions)
+        end
+        @test results[1] == results[2]
+    end
+end
+
 """An `accept_corrected` that records each `converged` flag it sees and refuses every point past `level`."""
 struct RecordedRefusal{E <: Real}
     level::E
@@ -258,6 +273,28 @@ end
 function group_flat(::Type{E}, width::Integer, floats::Integer)::GroupVector{E} where {E <: Real}
     memory = reset_memory!(GroupMemory(zeros(E, floats), zeros(Int, 1), 1, 1, LoneLane()))
     return fill!(group_array(memory, E, (width,)), zero(E))
+end
+
+@testset "group state steps match public tracer steps ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
+    flats = (group_flat(element, 2, 2048), group_flat(element, 2, 2048))
+    memories = map(PathFollowing.group_memory, flats)
+    tracers = map(flat -> unwrap(GameTracing.path_init(GameTracing.path_problem(pass, flat), settings, GameTracing.PositivePrecision(GameTracing.AcceptAll()))), flats)
+    reference, split = tracers
+    setup, state = PathFollowing.step_parts(split)
+    bound = PathFollowing.Bound(3, element(2))
+    for _ in 1:3
+        reference, expected = PathFollowing.step!!(memories[1], reference, bound)
+        state, result = PathFollowing.step_state!!(memories[2], setup, state, bound)
+        split = PathFollowing.step_tracer(setup, state)
+        @test isequal(result, expected)
+        expected_state = last(PathFollowing.step_parts(reference))
+        @test all(name -> isequal(getproperty(expected_state, name), getproperty(state, name)), filter(!=(:memory_tag), fieldnames(typeof(state))))
+        @test state.memory_tag == PathFollowing.memory_tag(memories[2])
+        @test collect(PathFollowing.stored_view(memories[1], reference.point)) == collect(PathFollowing.stored_view(memories[2], split.point))
+        @test collect(PathFollowing.stored_view(memories[1], reference.tangent)) == collect(PathFollowing.stored_view(memories[2], split.tangent))
+    end
 end
 
 """The `EndpointPlan` of `settings` for traces of `width` logits of `pass`, every corrected point accepted."""

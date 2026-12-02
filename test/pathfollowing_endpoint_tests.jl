@@ -65,8 +65,10 @@ end
 @testset "quiet and logged landing loops return the same tracer and stop ($element)" for element in (Float32, widen(Float32))
     pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1 // 20))
-    for (target, max_steps, limit) in ((zero(element), STEP_BUDGET, element(2)), (element(2), STEP_BUDGET, element(3)),
-            (element(2), 1, element(3)), (element(2), STEP_BUDGET, element(1 // 2)))
+    for (target, max_steps, limit) in (
+            (zero(element), STEP_BUDGET, element(2)), (element(2), STEP_BUDGET, element(3)),
+            (element(2), 1, element(3)), (element(2), STEP_BUDGET, element(1 // 2)),
+        )
         results = map((GameTracing.LoggedSteps(), GameTracing.QuietSteps())) do report
             tracer = unwrap(GameTracing.path_init(GameTracing.path_problem(pass, zeros(element, 2)), settings, GameTracing.PositivePrecision(GameTracing.AcceptAll())))
             stop = RecordedStop(limit, element[])

@@ -126,15 +126,19 @@ end
 """Split `tracer` into its invariant setup and changing state."""
 function step_parts(tracer::Tracer)::Tuple{StepSetup, StepState}
     setup = StepSetup(tracer.problem, tracer.algorithm)
-    state = StepState(tracer.point, tracer.tangent, tracer.step_length, tracer.steps, tracer.orientation,
-        tracer.settle_error, tracer.metric, tracer.turn_metric, tracer.work, tracer.linear, tracer.memory_tag)
+    state = StepState(
+        tracer.point, tracer.tangent, tracer.step_length, tracer.steps, tracer.orientation,
+        tracer.settle_error, tracer.metric, tracer.turn_metric, tracer.work, tracer.linear, tracer.memory_tag
+    )
     return setup, state
 end
 
 """Rebuild a tracer from `setup` and its current `state`."""
 function step_tracer(setup::StepSetup, state::StepState)::Tracer
-    return Tracer(setup.problem, setup.algorithm, state.point, state.tangent, state.step_length, state.steps,
-        state.orientation, state.settle_error, state.metric, state.turn_metric, state.work, state.linear, state.memory_tag)
+    return Tracer(
+        setup.problem, setup.algorithm, state.point, state.tangent, state.step_length, state.steps,
+        state.orientation, state.settle_error, state.metric, state.turn_metric, state.work, state.linear, state.memory_tag
+    )
 end
 
 """

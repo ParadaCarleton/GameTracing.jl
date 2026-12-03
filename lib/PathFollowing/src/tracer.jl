@@ -168,10 +168,12 @@ function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}}
     tracer, finite = evaluate!!(memory, tracer, viewed(tracer.point))
     finite || return Err(StepFailure.NotFiniteStart{E}())
     tracer, oriented = tangent_solve!!(memory, tracer, viewed(tracer.problem.direction))
-    is_error(oriented) && return Err(StepFailure.SingularStart{E}())
+    # One `isa` test (`@unwrap_or`). Julia 1.14 folds a repeated test but keeps the union type,
+    # so the read becomes a runtime `getfield` call, which GPU code cannot make.
+    orientation = @unwrap_or oriented (return Err(StepFailure.SingularStart{E}()))
     candidate = viewed(tracer.work.candidate)
     @reset tracer.tangent = stored(@into!!(viewed(tracer.tangent) .= candidate ./ metric_norm(viewed(tracer.metric), candidate)))
-    @reset tracer.orientation = unwrap(oriented)
+    @reset tracer.orientation = orientation
     return Ok(tracer)
 end
 
@@ -354,11 +356,11 @@ function attempt_step!!(
     tracer, finite = evaluate!!(memory, tracer, viewed(tracer.work.iterate))
     finite || return tracer, refused(E, NotFiniteResidual)
     tracer, oriented = tangent_solve!!(memory, tracer, viewed(tracer.tangent))
-    is_error(oriented) && return tracer, refused(E, SingularSystem)
+    # One `isa` test, as in `started`.
+    orientation = @unwrap_or oriented (return tracer, refused(E, SingularSystem))
     turn = metric_angle(viewed(tracer.turn_metric), viewed(tracer.work.scratch), viewed(tracer.tangent), viewed(tracer.work.candidate))
     factor = step_factor(algorithm.step_control, corrected.contraction, corrected.first_correction, turn)
     factor > algorithm.step_control.refusal_factor && return tracer, refused(E, TooFast, factor)
-    orientation = unwrap(oriented)
     flip_refused(algorithm.orientation_check, tracer.orientation, orientation) && return tracer, refused(E, OrientationFlip)
     tracer, split = split_refused!!(memory, tracer, algorithm.split_check, factor, bound, lands, taken)
     split && return tracer, refused(E, SplitMismatch)

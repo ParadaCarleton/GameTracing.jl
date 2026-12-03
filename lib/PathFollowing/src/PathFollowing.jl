@@ -20,7 +20,7 @@ using Accessors: @reset
 using Base.Checked: checked_mul
 using ConstructionBase: getfields
 using CommonSolve: CommonSolve
-using ErrorTypes: Err, Ok, Option, Result, is_error, none, some, unwrap, unwrap_error
+using ErrorTypes: @unwrap_or, Err, Ok, Option, Result, is_error, none, some, unwrap, unwrap_error
 using Moshi.Data: @data
 using Moshi.Derive: @derive
 using GPUArraysCore: AnyGPUArray, @allowscalar

@@ -1,5 +1,5 @@
 using CommonSolve: CommonSolve
-using ErrorTypes: Err, Ok, Result, is_error, unwrap, unwrap_error
+using ErrorTypes: @unwrap_or, Err, Ok, Result, is_error, unwrap, unwrap_error
 using KernelAbstractions: KernelAbstractions
 using LinearSolve: LinearSolve
 using Logging: @debug
@@ -641,8 +641,9 @@ returned tracer.
     corrections = 0
     while last(viewed(tracer.point)) < precision
         tracer, stepped = budgeted_step!!(memory, tracer, precision, max_steps, report)
-        is_error(stepped) && return tracer, corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped)))
-        corrections += unwrap(stepped).iterations
+        # One `isa` test, as in PathFollowing's `started`.
+        step = @unwrap_or stepped (return tracer, corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped))))
+        corrections += step.iterations
         point = viewed(tracer.point)
         if !kept_going(keep_going, point) && last(point) < precision
             return tracer, corrections, Err(EndpointStop.Halted{E}())

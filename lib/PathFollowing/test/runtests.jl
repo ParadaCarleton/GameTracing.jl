@@ -58,10 +58,6 @@ function landing_bytes(tracer::Tracer, bound::Bound, max_steps::Integer)::Int
     return @allocated land!!(tracer, bound, max_steps)
 end
 
-# Julia 1.14.0-beta1 boxes the `Ok{Int8}` that a static `attempt_step!!` unwraps from `tangent_solve!!`: 16 bytes a step.
-# Stack: getproperty(::Ok{Int8}) at Base_compiler.jl:59, unwrap(::Option{Int8}) at ErrorTypes.jl:287, attempt_step!!.
-const BOXES_ORIENTATION = VERSION >= v"1.14.0-"
-
 """The `StepFailure` of `tracer`'s next step toward `bound`; an accepted step throws."""
 function failed_step(tracer::Tracer, bound::Union{Nothing, Bound} = nothing)::StepFailure.Type
     return unwrap_error(last(step!!(tracer, bound)))
@@ -815,10 +811,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             # A static tracer allocates nothing either, and its steps infer.
             static_problem = CurveProblem(Circle(one(E)), SVector{2, E}(1, 0), SVector{2, E}(0, 1))
             static = unwrap(init(static_problem, algorithm(E; split_check = check, linear_solver = StaticLU()); first_step = E(1) / 10))
-            bytes = last(warm_bytes(static, bound))
-            @test bytes == 0 broken = BOXES_ORIENTATION
-            # On 1.14 the boxed orientation is the step's one allocation.
-            BOXES_ORIENTATION && @test bytes == 16
+            # On Julia 1.14 a second `isa` test of the orientation would box it: 16 bytes a step.
+            @test last(warm_bytes(static, bound)) == 0
             @inferred step!!(static, bound)
         end
     end
@@ -1167,10 +1161,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             # The returned copy of a mutable point allocates; a static landing allocates nothing.
             start isa SVector || continue
             farther = Bound(2, E(4) / 5)
-            bytes, steps = landing_bytes(tracer, farther, 40), first(land!!(tracer, farther, 40)).steps - tracer.steps
-            @test bytes == 0 broken = BOXES_ORIENTATION
-            # On 1.14 each step boxes its orientation once and allocates nothing else.
-            BOXES_ORIENTATION && @test bytes == 16 * steps
+            @test landing_bytes(tracer, farther, 40) == 0
         end
     end
 

@@ -20,11 +20,11 @@ PathFollowing = {path = "../../lib/PathFollowing"}
 
 [compat]
 # As PathFollowing's CUDA script: GPUCompiler 1 leaves large device functions out of line under `always_inline`.
-CUDA = "6.4"
+CUDA = "6.6"
 CommonSolve = "0.2.4"
 ErrorTypes = "0.5.2"
 GPUCompiler = "2.10"
-KernelAbstractions = "0.9"
+KernelAbstractions = "0.10"
 LinearAlgebra = "1"
 LinearSolve = "3, 4, 5"
 Moshi = "0.3.13"

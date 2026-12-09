@@ -1,6 +1,6 @@
 name = "PathFollowing"
 uuid = "1a562490-5fa8-4704-8cda-902e0afefdcf"
-version = "0.9.4"
+version = "0.9.5"
 
 [deps]
 Accessors = "7d9f7c33-5ae7-4f3b-8dc6-eff91059b697"
@@ -23,7 +23,7 @@ CommonSolve = "0.2.4"
 ConstructionBase = "1.6"
 ErrorTypes = "0.5.2"
 GPUArraysCore = "0.2"
-KernelAbstractions = "0.9"
+KernelAbstractions = "0.9, 0.10"
 LazyBroadcast = "1"
 LinearAlgebra = "1"
 LinearSolve = "4, 5"

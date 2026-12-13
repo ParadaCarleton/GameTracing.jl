@@ -169,8 +169,8 @@ second LU factorization, of `[J; tᵀ]`, at each corrected point.
 struct DeterminantSign end
 
 """
-    HalfStepCheck{E}(; trigger, tolerance)
-    HalfStepCheck(; trigger, tolerance)
+    HalfStepCheck{E}(; trigger, tolerance, enabled = true)
+    HalfStepCheck(; trigger, tolerance, enabled = true)
 
 `PseudoArclength`'s check that a step kept its branch. A step whose factor `f` (`StepControl`) is at least `trigger`
 runs again in two half steps. The first corrects at the half predictor. The second predicts along that point's tangent
@@ -188,22 +188,28 @@ holds many steps at a target, where trigger 1 fires on most of them: GameTracing
 Both numbers convert to `E` and must stay finite there: `trigger` non-negative and `tolerance` positive. Without `E`,
 the check takes the float type of the two numbers promoted. `PseudoArclength` also needs `trigger` at most the step
 control's `refusal_factor`, past which a step is refused first.
+
+`enabled = false` switches the check off at run time. A disabled check runs no half steps and refuses no step. Its
+`trigger` can pass the `refusal_factor`. A disabled check keeps the settings' type, so compiled code, such as a GPU
+kernel, serves enabled and disabled checks alike. `split_check = nothing` also switches the check off but changes
+the settings' type, so the code compiles again.
 """
 struct HalfStepCheck{E <: Real}
     trigger::E
     tolerance::E
-    function HalfStepCheck{E}(; trigger::Real, tolerance::Real)::HalfStepCheck{E} where {E <: Real}
+    enabled::Bool
+    function HalfStepCheck{E}(; trigger::Real, tolerance::Real, enabled::Bool = true)::HalfStepCheck{E} where {E <: Real}
         # Checked in `E`, where a tiny tolerance rounds to zero and a huge number to Inf.
         converted_trigger, converted_tolerance = E(trigger), E(tolerance)
         zero(E) <= converted_trigger < Inf || throw(ArgumentError(lazy"trigger must be non-negative and finite in $E; got $trigger"))
         zero(E) < converted_tolerance < Inf || throw(ArgumentError(lazy"tolerance must be positive and finite in $E; got $tolerance"))
-        return new{E}(converted_trigger, converted_tolerance)
+        return new{E}(converted_trigger, converted_tolerance, enabled)
     end
 end
 
 """`HalfStepCheck` in the float type of `trigger` and `tolerance` promoted."""
-function HalfStepCheck(; trigger::Real, tolerance::Real)::HalfStepCheck
-    return HalfStepCheck{float(promote_type(typeof(trigger), typeof(tolerance)))}(; trigger, tolerance)
+function HalfStepCheck(; trigger::Real, tolerance::Real, enabled::Bool = true)::HalfStepCheck
+    return HalfStepCheck{float(promote_type(typeof(trigger), typeof(tolerance)))}(; trigger, tolerance, enabled)
 end
 
 """
@@ -331,10 +337,13 @@ trace engines of GameTracing count their steps with it.
 limit_reached(::Nothing, ::Integer)::Bool = false
 limit_reached(limit::Integer, count::Integer)::Bool = count >= limit
 
-"""Throw unless `check` can fire: its trigger must not pass `control`'s `refusal_factor`, past which steps are refused."""
+"""
+Throw unless `check` can fire: its trigger must not pass `control`'s `refusal_factor`, past which steps are refused.
+A disabled check never fires, so it passes.
+"""
 reachable_trigger(::StepControl, ::Nothing)::Nothing = nothing
 function reachable_trigger(control::StepControl, check::HalfStepCheck)::Nothing
-    check.trigger <= control.refusal_factor ||
+    check.enabled && check.trigger > control.refusal_factor &&
         throw(ArgumentError(lazy"the split check's trigger $(check.trigger) must not pass the refusal factor $(control.refusal_factor)"))
     return nothing
 end

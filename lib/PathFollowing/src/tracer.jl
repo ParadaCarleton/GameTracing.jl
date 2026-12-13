@@ -369,7 +369,7 @@ end
 
 """
 Whether `check` refuses the step to the corrected point, `taken` long from the point with step factor `factor`: never
-without a check or under its trigger. Else the two half steps (`half_steps!!`) must converge and reach the corrected
+without a check, with a disabled one or under its trigger. Else the two half steps (`half_steps!!`) must converge and reach the corrected
 point within the check's tolerance, in `Newton`'s `distance`. The corrected point, its tangent in `work.candidate` and
 `work.previous` come back as they were.
 """
@@ -377,9 +377,9 @@ function split_refused!!(::TraceMemory, tracer::T, ::Nothing, ::Real, ::Any, ::B
     return tracer, false
 end
 
-"""Whether `check` runs a step of step factor `factor` again as two half steps: at its trigger or past it."""
+"""Whether `check` runs a step of step factor `factor` again as two half steps: when enabled, at its trigger or past it."""
 @inline function split_fires(check::HalfStepCheck{E}, factor::E)::Bool where {E <: Real}
-    return factor >= check.trigger
+    return check.enabled && factor >= check.trigger
 end
 
 function split_refused!!(

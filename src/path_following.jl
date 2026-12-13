@@ -89,7 +89,9 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 - `orientation_check`: PathFollowing's orientation check. `DeterminantSign` refuses every step where
   `sign det([J; tᵀ])` changes: the step ran back along the branch or crossed a bifurcation point. `nothing` switches
   the check off.
-- `split_check`: PathFollowing's `HalfStepCheck{E}`, or `nothing` to switch it off. A step with factor at least
+- `split_check`: PathFollowing's `HalfStepCheck{E}`, or `nothing` to switch it off. `HalfStepCheck{E}(; trigger, tolerance,
+  enabled = false)` also switches it off, but keeps the settings' type, so compiled code (GPU kernels) is shared with the
+  enabled check. `nothing` changes the type and compiles that code again. A step with factor at least
   `trigger` runs again in two half steps, which must reach its point within `tolerance` in `distance`. The default
   trigger is 1.3 (`default_split_check`), and the tolerance 10 times `distance`'s settle tolerance. A zero settle
   tolerance has no default: pass `split_check`. Without the check, at the default step control, 4 of 20,000 random

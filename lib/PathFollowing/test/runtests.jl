@@ -512,7 +512,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test step_disabled.refusals == 0
         @test step_disabled.step_length ≈ step_absent.step_length atol = 100 * tolerance
         @test tracer_disabled.point ≈ tracer_absent.point atol = 100 * tolerance
-        @test !(tracer_disabled.point ≈ tracer_enabled.point atol = 100 * tolerance)
+        @test !isapprox(tracer_disabled.point, tracer_enabled.point; atol = 100 * tolerance)
         banded(split_check) = untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, split_check, max_refusals = 0)
         @test isa_variant(failed_step(banded(enabled)), StepFailure.TooManyRefusals)
         @test last(accepted(banded(disabled))).step_length ≈ last(accepted(banded(nothing))).step_length atol = 100 * tolerance

@@ -501,6 +501,27 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         end
     end
 
+    @testset "a disabled check refuses no step and traces as without a check" begin
+        enabled = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
+        disabled = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100, enabled = false)
+        parabola(split_check) = accepted(untargeted(ParabolaAndLine(), E[0, 0], E[0, 1]; first_step = 1, orientation_check = nothing, split_check))
+        tracer_enabled, step_enabled = parabola(enabled)
+        tracer_disabled, step_disabled = parabola(disabled)
+        tracer_absent, step_absent = parabola(nothing)
+        @test step_enabled.refusals == 1
+        @test step_disabled.refusals == 0
+        @test step_disabled.step_length ≈ step_absent.step_length atol = 100 * tolerance
+        @test tracer_disabled.point ≈ tracer_absent.point atol = 100 * tolerance
+        @test !(tracer_disabled.point ≈ tracer_enabled.point atol = 100 * tolerance)
+        banded(split_check) = untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, split_check, max_refusals = 0)
+        @test isa_variant(failed_step(banded(enabled)), StepFailure.TooManyRefusals)
+        @test last(accepted(banded(disabled))).step_length ≈ last(accepted(banded(nothing))).step_length atol = 100 * tolerance
+        @test !PathFollowing.split_fires(disabled, E(2))
+        @test PathFollowing.split_fires(enabled, E(2))
+        _, refuses = PathFollowing.split_refused!!(nothing, banded(disabled), disabled, E(2), nothing, false, one(E))
+        @test !refuses
+    end
+
     @testset "a half step that fails refuses the step as SplitMismatch" begin
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         failure = failed_step(untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, split_check = check, max_refusals = 0))
@@ -777,6 +798,17 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         at_refusal = HalfStepCheck{E}(; trigger = 2, tolerance = one(E))
         @test PathFollowing.split_fires(at_refusal, E(2))
         @test !PathFollowing.split_fires(at_refusal, prevfloat(E(2)))
+        # A disabled check never fires, so a trigger past the refusal factor passes and the settings keep their type.
+        past_refusal = (; trigger = nextfloat(E(2)), tolerance = one(E))
+        @test_throws ArgumentError algorithm(E; split_check = HalfStepCheck{E}(; past_refusal..., enabled = true))
+        disabled_check = HalfStepCheck{E}(; past_refusal..., enabled = false)
+        @test algorithm(E; split_check = disabled_check).split_check === disabled_check
+        @test typeof(algorithm(E; split_check = disabled_check)) === typeof(algorithm(E; split_check = at_refusal))
+        @test typeof(algorithm(E; split_check = nothing)) !== typeof(algorithm(E; split_check = disabled_check))
+        @test HalfStepCheck{E}(; trigger = 0, tolerance = 1, enabled = false).enabled === false
+        @test HalfStepCheck{E}(; trigger = 0, tolerance = 1).enabled === true
+        @test HalfStepCheck(; trigger = 0, tolerance = 1, enabled = false).enabled === false
+        @test isbitstype(typeof(disabled_check))
         # Without a type parameter, the check takes its numbers' promoted float type.
         @test HalfStepCheck(; trigger = 13 // 10, tolerance = one(E) / 1000) === HalfStepCheck{E}(; trigger = 13 // 10, tolerance = one(E) / 1000)
         @test HalfStepCheck(; trigger = 2, tolerance = 1) isa HalfStepCheck{float(Int)}

@@ -386,8 +386,7 @@ end
 # This pins the code alone. Julia 1.13's JIT link race also boxed each step's tracer, bound and result (2,640 bytes),
 # but only after a first call on many threads.
 @testset "a warm landing on a restarted host tracer allocates nothing, whatever its step count ($element)" for element in (Float32, widen(Float32))
-    rng = Xoshiro(7)
-    gains = NormalFormGains(ntuple(_ -> element.(3 .* randn(rng, 3, 3)), 2))
+    gains = NormalFormGains(map(table -> element.(table), SLOW_REGRET_GAME))
     width = logit_count(gains)
     plan, flat = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET), gains, width), zeros(element, width)
     tracer = endpoint_record!!(LogitGame(gains, element(16)), flat, plan, nothing).tracer

@@ -312,6 +312,43 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @inferred init(problem, algorithm(E); first_step = one(E) / 2)
     end
 
+    @testset "reinit!! traces a new start on the tracer's arrays as init does, and builds less" begin
+        settings, step = algorithm(E), E(1) / 10
+        next = CurveProblem(Circle(E(2)), E[0, 2], E[-1, 0])
+        """A tracer of `steps` accepted steps on the circle of radius 2 from `(2, 0)`, so its arrays hold that trace."""
+        function stepped(steps::Integer)::Tracer
+            tracer = unwrap(init(CurveProblem(Circle(E(2)), E[2, 0], E[0, 1]), settings; first_step = step))
+            foreach(_ -> ((tracer, _) = accepted(tracer)), 1:steps)
+            return tracer
+        end
+        """The start and the points of `count` accepted steps from `tracer`."""
+        function points(tracer::Tracer, count::Integer)::Vector{Vector{E}}
+            visited = [copy(tracer.point)]
+            for _ in 1:count
+                tracer, _ = accepted(tracer)
+                push!(visited, copy(tracer.point))
+            end
+            return visited
+        end
+        old = stepped(5)
+        reused = unwrap(reinit!!(old, next; first_step = step))
+        fresh = unwrap(init(next, settings; first_step = step))
+        @test reused.point === old.point && reused.work.jacobian === old.work.jacobian
+        @test reused.steps == 0 && reused.step_length == fresh.step_length && reused.orientation == fresh.orientation
+        @test reused.point == fresh.point && reused.tangent ≈ fresh.tangent
+        @test all(splat((left, right) -> isapprox(left, right; atol = 10 * tolerance)), zip(points(reused, 20), points(fresh, 20)))
+        warm = stepped(3)
+        reinit!!(warm, next; first_step = step)
+        @test (@allocated reinit!!(warm, next; first_step = step)) < (@allocated init(next, settings; first_step = step)) / 2
+        @test_throws DimensionMismatch reinit!!(stepped(1), CurveProblem(Circle(E(2)), E[2, 0, 0], E[0, 1, 0]); first_step = step)
+        @test_throws ArgumentError reinit!!(stepped(1), next; first_step = zero(E))
+        # A static tracer has no heap arrays to keep: it gets init's tracer.
+        static_settings = static_algorithm(E)
+        static = CurveProblem(Circle(E(2)), SVector(E(0), E(2)), SVector(-one(E), zero(E)))
+        static_tracer = unwrap(init(CurveProblem(Circle(E(2)), SVector(E(2), E(0)), SVector(zero(E), one(E))), static_settings; first_step = step))
+        @test unwrap(reinit!!(static_tracer, static; first_step = step)).point == unwrap(init(static, static_settings; first_step = step)).point
+    end
+
     @testset "a point metric freezes at the start and at every accepted point, and the step uses it" begin
         metric = CountingMetric(Ref(0))
         settings = algorithm(E; metric, turn_metric = FixedWeights(ones(E, 2)))

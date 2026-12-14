@@ -323,6 +323,26 @@ end
     end
 end
 
+@testset "endpoint_record!! on the last trace's tracer traces as a new tracer does, and allocates less ($element)" for element in (Float32, widen(Float32))
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    passes = [random_linear_pass(Xoshiro(seed), 6, element) for seed in 21:26]
+    plan, flat, tracer = accepting_plan(settings, first(passes), 6), zeros(element, 6), nothing
+    for pass in passes
+        game = LogitGame(pass, element(4))
+        point, iterate, record, tracer = endpoint_record!!(game, flat, plan, tracer)
+        reused, fresh = traced_result(record, collect(point), collect(iterate), (;)), recorded_result(game, flat, plan)
+        @test is_error(reused) == is_error(fresh)
+        is_error(fresh) && continue
+        @test unwrap(reused).steps == unwrap(fresh).steps
+        @test isapprox(unwrap(reused).logits, unwrap(fresh).logits; rtol = sqrt(eps(element)))
+    end
+    game = LogitGame(last(passes), element(4))
+    endpoint_record!!(game, flat, plan, tracer)
+    @test (@allocated endpoint_record!!(game, flat, plan, tracer)) < (@allocated endpoint_record!!(game, flat, plan)) / 2
+    other = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1) / 8), first(passes), 6)
+    @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
+end
+
 @testset "endpoint_record!! fails as trace_endpoint at the start, at a zero target and past the step budget ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)

@@ -734,6 +734,53 @@ function endpoint_record!!(
 end
 
 """
+    endpoint_record!!(game, flat, plan, previous)
+
+`endpoint_record!!(game, flat, plan)` on the arrays of `previous`, the tracer of an earlier trace under `plan` of a
+game of `game`'s type (`PathFollowing.reinit!!`), or on a new tracer when `previous` is `nothing`. Returns the record's
+three entries and the tracer, to pass to the next trace. Its point and iterate are the tracer's arrays: copy them
+before the next trace when they must outlive it. A mutable `flat` allocates only the start and the problem then.
+"""
+function endpoint_record!!(
+        game::LogitGame,
+        flat::AbstractVector{E},
+        plan::EndpointPlan{<:Any, <:Any, E},
+        previous::Union{Nothing, PathFollowing.Tracer{E}},
+    )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}, Union{Nothing, PathFollowing.Tracer{E}}} where {E <: Real}
+    plan_serves(plan, game.pass!!, flat) || throw(ArgumentError("the plan serves games of other logit ranges or width"))
+    isnothing(previous) || previous.algorithm === plan.algorithm ||
+        throw(ArgumentError("the tracer comes from another plan's algorithm"))
+    pass_work = pass_workspace(game.pass!!, flat)
+    start = trace_start(game, flat, pass_work)
+    all(isfinite, start) || return start, start, EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E)), previous
+    target = E(game.target_precision)
+    iszero(target) && return start, start, EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E)), previous
+    return reused_record!!(game, path_problem(game.pass!!, flat, start, pass_work), plan, target, start, previous)
+end
+
+"""
+`endpoint_record!!`'s trace of `problem` from `start` to `target` on `previous`'s arrays or a new tracer, behind a
+function barrier on the tracer's type.
+"""
+function reused_record!!(
+        game::LogitGame,
+        problem::PathFollowing.CurveProblem,
+        plan::EndpointPlan{<:Any, <:Any, E},
+        target::E,
+        start::AbstractVector{E},
+        previous::Union{Nothing, PathFollowing.Tracer{E}},
+    )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}, Union{Nothing, PathFollowing.Tracer{E}}} where {E <: Real}
+    started = if isnothing(previous) || !(problem isa typeof(previous.problem))
+        plan_init(problem, plan)
+    else
+        PathFollowing.reinit!!(previous, problem; first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step))
+    end
+    is_error(started) && return start, start, EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E)), previous
+    tracer, record = landed_record!!(nothing, unwrap(started), target, plan, AcceptAll(), QuietSteps())
+    return tracer.point, tracer.work.iterate, record, tracer
+end
+
+"""
 The `TraceResult` of a trace on PathFollowing that ended at `point = [w; λ]` as `record` holds (`EndpointRecord`), the
 endpoint check's iterate `iterate`. A `Landed` trace gives `Ok(Traced)`, its `logit_accuracy` the check's correction.
 Each other stop gives a `TraceFailure` with `context`: a `StepFailed` one by its `path_cause`, the engine record holding

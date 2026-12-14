@@ -137,6 +137,35 @@ function CommonSolve.init(
     return started(memory, tracer)
 end
 
+"""
+    reinit!!(tracer, problem; first_step)
+
+`init` of `problem` under `tracer`'s algorithm, on `tracer`'s arrays when they are mutable and in host memory: the work
+arrays zeroed, the metrics frozen again at the start (`freeze_metric!!`), the linear solver's state kept. A static or
+group-memory tracer builds no heap arrays, so it gets a fresh `init`. `problem` must have the type of `tracer`'s problem
+and its width. Use only the returned tracer: the arrays of `tracer` and every array read from it hold the new trace.
+"""
+function reinit!!(
+        tracer::T,
+        problem::P;
+        first_step::Real,
+    )::Result{T, StepFailure.Type{E}} where {E <: Real, V <: AbstractVector{E}, P <: CurveProblem, T <: Tracer{E, V, P}}
+    (; algorithm, point) = tracer
+    (point isa StaticArray || group_memory(problem.start) isa GroupMemory) && return init(problem, algorithm; first_step)
+    valid_first_step(E(first_step)) || throw(ArgumentError(lazy"first_step must be positive and finite in $E; got $first_step"))
+    (; start, direction) = problem
+    length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
+    length(start) == length(point) ||
+        throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
+    foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
+    fresh = Tracer(
+        problem, algorithm, copyto!(point, start), fill!(tracer.tangent, zero(E)), min(E(first_step), algorithm.step_control.max_step),
+        0, Int8(0), zero(E), freeze_metric!!(tracer.metric, start), freeze_metric!!(tracer.turn_metric, start), tracer.work,
+        tracer.linear, tracer.memory_tag,
+    )
+    return started(nothing, fresh)
+end
+
 """Throw unless `memory` is the memory that `tracer` started in, by its tag (`memory_tag`)."""
 function check_memory(memory::TraceMemory, tracer::Tracer)::Nothing
     memory_tag(memory) == tracer.memory_tag || throw(ArgumentError("a trace steps only in the group memory it started in"))

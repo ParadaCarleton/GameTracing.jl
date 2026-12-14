@@ -337,8 +337,15 @@ end
         @test isapprox(unwrap(reused).logits, unwrap(fresh).logits; rtol = sqrt(eps(element)))
     end
     game = LogitGame(last(passes), element(4))
+    pass_work = GameTracing.pass_workspace(game.pass!!, flat)
+    problem = GameTracing.path_problem(game.pass!!, flat, GameTracing.trace_start(game, flat, pass_work), pass_work)
+    GameTracing.plan_init(problem, plan)
     endpoint_record!!(game, flat, plan, tracer)
-    @test (@allocated endpoint_record!!(game, flat, plan, tracer)) < (@allocated endpoint_record!!(game, flat, plan)) / 2
+    setup = @allocated GameTracing.plan_init(problem, plan)
+    reused = @allocated endpoint_record!!(game, flat, plan, tracer)
+    fresh = @allocated endpoint_record!!(game, flat, plan)
+    # The steps allocate alike in both traces, so the reused tracer saves its setup: most of a new tracer's bytes.
+    @test fresh - reused >= 3 * setup / 4
     other = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1) / 8), first(passes), 6)
     @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
 end

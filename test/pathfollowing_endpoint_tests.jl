@@ -329,7 +329,7 @@ end
     plan, flat, tracer = accepting_plan(settings, first(passes), 6), zeros(element, 6), nothing
     for pass in passes
         game = LogitGame(pass, element(4))
-        point, iterate, record, tracer = endpoint_record!!(game, flat, plan, tracer)
+        (; point, iterate, record, tracer) = endpoint_record!!(game, flat, plan, tracer)
         reused, fresh = traced_result(record, collect(point), collect(iterate), (;)), recorded_result(game, flat, plan)
         @test is_error(reused) == is_error(fresh)
         is_error(fresh) && continue
@@ -350,7 +350,8 @@ end
     previous = nothing
     for _ in 1:2
         flat = group_flat(element, 2, 2048)
-        point, iterate, record, previous = endpoint_record!!(game, flat, plan, previous)
+        (; point, iterate, record, tracer) = endpoint_record!!(game, flat, plan, previous)
+        previous = tracer
         @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
         @test last(point) == game.target_precision
     end
@@ -363,12 +364,12 @@ end
     broken = LogitGame(NaNSlopePass(pass, zero(element)), target)
     settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
     plan, flat = accepting_plan(settings, game.pass!!, 2), zeros(element, 2)
-    _, _, _, previous = endpoint_record!!(game, flat, plan, nothing)
+    previous = endpoint_record!!(game, flat, plan, nothing).tracer
     @test previous isa PathFollowing.Tracer
-    _, _, failure, previous = endpoint_record!!(broken, flat, plan, previous)
-    @test failure.stop == EndpointStop.StepFailed(PathFollowing.StepFailure.NotFiniteStart{element}())
-    @test isnothing(previous)
-    point, iterate, record, _ = endpoint_record!!(game, flat, plan, previous)
+    failed = endpoint_record!!(broken, flat, plan, previous)
+    @test failed.record.stop == EndpointStop.StepFailed(PathFollowing.StepFailure.NotFiniteStart{element}())
+    @test isnothing(failed.tracer)
+    (; point, iterate, record) = endpoint_record!!(game, flat, plan, failed.tracer)
     @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
 end
 

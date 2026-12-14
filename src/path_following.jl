@@ -737,8 +737,8 @@ end
     endpoint_record!!(game, flat, plan, previous)
 
 `endpoint_record!!(game, flat, plan)` on the arrays of `previous`, the tracer of an earlier trace under `plan` of a
-game of `game`'s type (`PathFollowing.reinit!!`), or on a new tracer when `previous` is `nothing`. Returns the record's
-three entries and the tracer, to pass to the next trace. Group storage starts a fresh tracer in `flat`'s memory.
+game of `game`'s type (`PathFollowing.reinit!!`), or on a new tracer when `previous` is `nothing`. Returns
+`(; point, iterate, record, tracer)`. Pass `tracer` to the next trace. Group storage starts a fresh tracer in `flat`'s memory.
 Copy the point and iterate before another trace reuses their arrays. A failed initialization returns `nothing` as
 the tracer because it can already have overwritten the previous one's arrays.
 """
@@ -747,15 +747,15 @@ function endpoint_record!!(
         flat::AbstractVector{E},
         plan::EndpointPlan{<:Any, <:Any, E},
         previous::Union{Nothing, PathFollowing.Tracer{E}},
-    )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}, Union{Nothing, PathFollowing.Tracer{E}}} where {E <: Real}
+    )::NamedTuple where {E <: Real}
     plan_serves(plan, game.pass!!, flat) || throw(ArgumentError("the plan serves games of other logit ranges or width"))
     isnothing(previous) || previous.algorithm === plan.algorithm ||
         throw(ArgumentError("the tracer comes from another plan's algorithm"))
     pass_work = pass_workspace(game.pass!!, flat)
     start = trace_start(game, flat, pass_work)
-    all(isfinite, start) || return start, start, EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E)), previous
+    all(isfinite, start) || return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E)), tracer = previous)
     target = E(game.target_precision)
-    iszero(target) && return start, start, EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E)), previous
+    iszero(target) && return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E)), tracer = previous)
     return reused_record!!(game, path_problem(game.pass!!, flat, start, pass_work), plan, target, start, previous)
 end
 
@@ -770,17 +770,17 @@ function reused_record!!(
         target::E,
         start::AbstractVector{E},
         previous::Union{Nothing, PathFollowing.Tracer{E}},
-    )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}, Union{Nothing, PathFollowing.Tracer{E}}} where {E <: Real}
+    )::NamedTuple where {E <: Real}
     started = if isnothing(previous) || !(problem isa typeof(previous.problem))
         plan_init(problem, plan)
     else
         PathFollowing.reinit!!(previous, problem; first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step))
     end
-    is_error(started) && return start, start, EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E)), nothing
+    is_error(started) && return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E)), tracer = nothing)
     memory = PathFollowing.group_memory(start)
     tracer, record = landed_record!!(memory, unwrap(started), target, plan, AcceptAll(), QuietSteps())
     viewed = Base.Fix1(PathFollowing.stored_view, memory)
-    return viewed(tracer.point), viewed(tracer.work.iterate), record, tracer
+    return (; point = viewed(tracer.point), iterate = viewed(tracer.work.iterate), record, tracer)
 end
 
 """

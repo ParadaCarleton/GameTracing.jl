@@ -349,6 +349,18 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap(reinit!!(static_tracer, static; first_step = step)).point == unwrap(init(static, static_settings; first_step = step)).point
     end
 
+    @testset "reinit!! starts a fresh group trace in the new problem's memory" begin
+        old_memory, new_memory = host_memory(E), host_memory(E)
+        group_settings = algorithm(E; linear_solver = GroupLU())
+        old_problem = CurveProblem(Circle(E(2)), group_vector(old_memory, E[2, 0]), group_vector(old_memory, E[0, 1]))
+        problem = CurveProblem(Circle(E(2)), group_vector(new_memory, E[0, 2]), group_vector(new_memory, E[-1, 0]))
+        first_step = E(1) / 10
+        old_tracer = unwrap(init(old_problem, group_settings; first_step))
+        restarted = unwrap(reinit!!(old_tracer, problem; first_step))
+        @test collect(group_view(new_memory, restarted).point) == E[0, 2]
+        @test collect(group_view(old_memory, old_tracer).point) == E[2, 0]
+    end
+
     @testset "a point metric freezes at the start and at every accepted point, and the step uses it" begin
         metric = CountingMetric(Ref(0))
         settings = algorithm(E; metric, turn_metric = FixedWeights(ones(E, 2)))

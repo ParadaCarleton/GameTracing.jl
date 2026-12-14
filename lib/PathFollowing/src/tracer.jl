@@ -142,8 +142,8 @@ end
 
 `init` of `problem` under `tracer`'s algorithm, on `tracer`'s arrays when they are mutable and in host memory: the work
 arrays zeroed, the metrics frozen again at the start (`freeze_metric!!`), the linear solver's state kept. A static or
-group-memory tracer builds no heap arrays, so it gets a fresh `init`. `problem` must have the type of `tracer`'s problem
-and its width. Use only the returned tracer: the arrays of `tracer` and every array read from it hold the new trace.
+group-memory tracer gets a fresh `init`. Match the previous problem's type and width. For group storage, match its
+system type and width. Use only the returned tracer: on reuse, the old tracer's arrays hold the new trace.
 """
 function reinit!!(
         tracer::T,
@@ -151,7 +151,7 @@ function reinit!!(
         first_step::Real,
     )::Result{T, StepFailure.Type{E}} where {E <: Real, V <: AbstractVector{E}, P <: CurveProblem, T <: Tracer{E, V, P}}
     (; algorithm, point) = tracer
-    (point isa StaticArray || group_memory(problem.start) isa GroupMemory) && return init(problem, algorithm; first_step)
+    point isa StaticArray && return init(problem, algorithm; first_step)
     valid_first_step(E(first_step)) || throw(ArgumentError(lazy"first_step must be positive and finite in $E; got $first_step"))
     (; start, direction) = problem
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
@@ -164,6 +164,17 @@ function reinit!!(
         tracer.linear, tracer.memory_tag,
     )
     return started(nothing, fresh)
+end
+
+"""Start a fresh group trace in the new problem's memory. Its width must match the previous trace's."""
+function reinit!!(
+        tracer::Tracer{E, GroupHandle{E, 1}, <:CurveProblem{S}},
+        problem::CurveProblem{S, <:GroupVector{E}};
+        first_step::Real,
+    )::Result{<:Tracer{E}, StepFailure.Type{E}} where {E <: Real, S}
+    length(problem.start) == only(tracer.point.dims) ||
+        throw(DimensionMismatch("the group tracer and new start differ in width"))
+    return init(problem, tracer.algorithm; first_step)
 end
 
 """Throw unless `memory` is the memory that `tracer` started in, by its tag (`memory_tag`)."""

@@ -738,7 +738,8 @@ end
 
 `endpoint_record!!(game, flat, plan)` on the arrays of `previous`, the tracer of an earlier trace under `plan` of a
 game of `game`'s type (`PathFollowing.reinit!!`), or on a new tracer when `previous` is `nothing`. Returns the record's
-three entries and the tracer, to pass to the next trace. Its point and iterate are the tracer's arrays: copy them
+three entries and the tracer, to pass to the next trace. Group storage starts a fresh tracer in `flat`'s memory.
+Its point and iterate are the tracer's arrays: copy them
 before the next trace when they must outlive it. A mutable `flat` allocates only the start and the problem then.
 """
 function endpoint_record!!(
@@ -776,8 +777,10 @@ function reused_record!!(
         PathFollowing.reinit!!(previous, problem; first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step))
     end
     is_error(started) && return start, start, EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E)), previous
-    tracer, record = landed_record!!(nothing, unwrap(started), target, plan, AcceptAll(), QuietSteps())
-    return tracer.point, tracer.work.iterate, record, tracer
+    memory = PathFollowing.group_memory(start)
+    tracer, record = landed_record!!(memory, unwrap(started), target, plan, AcceptAll(), QuietSteps())
+    viewed = Base.Fix1(PathFollowing.stored_view, memory)
+    return viewed(tracer.point), viewed(tracer.work.iterate), record, tracer
 end
 
 """

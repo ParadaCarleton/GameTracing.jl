@@ -343,6 +343,19 @@ end
     @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
 end
 
+@testset "endpoint_record!! with a previous tracer uses the new flat's group memory ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    game = LogitGame(pass, element(2))
+    plan = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU()), pass, 2)
+    previous = nothing
+    for _ in 1:2
+        flat = group_flat(element, 2, 2048)
+        point, iterate, record, previous = endpoint_record!!(game, flat, plan, previous)
+        @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
+        @test last(point) == game.target_precision
+    end
+end
+
 @testset "endpoint_record!! fails as trace_endpoint at the start, at a zero target and past the step budget ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)

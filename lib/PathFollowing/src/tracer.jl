@@ -160,8 +160,8 @@ function reinit!!(
         throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
     # `ntuple` over `Val` writes one call per array. A `for` loop or `any` over this mixed tuple of 15 vectors and
     # matrices recurses and boxes the tuple's rest at each element.
-    arrays = (point, tracer.tangent, values(getfields(tracer.work))...)
-    borrowed = ntuple(index -> Base.mightalias(start, arrays[index]) || Base.mightalias(direction, arrays[index]), Val(length(arrays)))
+    arrays = (; point, tracer.tangent, getfields(tracer.work)...)
+    borrowed = ntuple(Base.Fix1(borrowed_at, (; start, direction, arrays)), Val(length(arrays)))
     any(borrowed) && return CommonSolve.init(problem, algorithm; first_step)
     foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
     reset_linear_guess!(tracer.linear)
@@ -171,6 +171,13 @@ function reinit!!(
         tracer.linear, tracer.memory_tag,
     )
     return started(nothing, fresh)
+end
+
+"""Whether the restart's start or direction shares the storage of the selected array."""
+@inline function borrowed_at(inputs::NamedTuple, index::Integer)::Bool
+    (; start, direction, arrays) = inputs
+    array = getproperty(arrays, keys(arrays)[index])
+    return Base.mightalias(start, array) || Base.mightalias(direction, array)
 end
 
 """Start a fresh group trace in the new problem's memory. Its width must match the previous trace's."""

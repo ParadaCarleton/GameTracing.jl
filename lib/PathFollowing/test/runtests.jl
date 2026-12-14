@@ -361,6 +361,11 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         restarted = unwrap(reinit!!(old, borrowed; first_step))
         @test restarted.point == expected.point && restarted.tangent ≈ expected.tangent
         @test old.point == expected.point && old.tangent ≈ expected.tangent
+        # A borrowed workspace entry also needs protection when the point and tangent are independent.
+        direction = copyto!(old.work.split_previous, old.tangent)
+        borrowed_work = CurveProblem(problem.system!!, copy(old.point), direction)
+        restarted_work = unwrap(reinit!!(old, borrowed_work; first_step))
+        @test restarted_work.tangent ≈ expected.tangent && direction ≈ expected.tangent
     end
 
     @testset "reinit!! refreshes fixed weights from the trace configuration" begin

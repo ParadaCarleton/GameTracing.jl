@@ -4,7 +4,7 @@ using Accessors: @reset
 using CommonSolve: init
 using ErrorTypes: is_error, unwrap, unwrap_error
 using GPUArraysCore: allowscalar
-using JLArrays: JLArray, JLBackend
+using JLArrays: JLArray
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
 using LinearAlgebra: LinearAlgebra, det
 using LinearSolve: LinearSolve, LUFactorization, QRFactorization
@@ -29,16 +29,13 @@ function warm_bytes(tracer::T, bound::Union{Nothing, Bound})::Tuple{T, Int} wher
     return warm_bytes(nothing, tracer, bound)
 end
 
-"""`tracer` advanced by one step toward `bound` (`step!!`), and its `AcceptedStep`; a failed step throws."""
-function accepted(tracer::T, bound::Union{Nothing, Bound} = nothing)::Tuple{T, AcceptedStep} where {T <: Tracer}
-    tracer, outcome = step!!(tracer, bound)
-    return tracer, unwrap(outcome)
-end
-
 """A `Circle` whose `system!!` throws a `DomainError` past radius 2."""
 struct BrittleCircle{E <: Real}
     radius::E
 end
+
+"""A backend with no synchronization method."""
+struct UnsynchronizedBackend <: KernelAbstractions.Backend end
 
 function (circle::BrittleCircle{E})(residual::R, jacobian::J, point::AbstractVector{E})::Tuple{R, J} where {E <: Real, R <: AbstractVector{E}, J <: AbstractMatrix{E}}
     circle.radius > 2 && throw(DomainError(circle.radius, "BrittleCircle past radius 2"))
@@ -166,7 +163,7 @@ end
 The tracer and its `AcceptedStep` after a half step up the unit circle from `(1, 0)`, with no step-control targets, its
 corrector settling at `settle`.
 """
-function half_circle_step(settle::E)::Tuple{Tracer, AcceptedStep} where {E <: Real}
+function half_circle_step(settle::E)::NamedTuple{(:tracer, :step), <:Tuple{Tracer, AcceptedStep{E}}} where {E <: Real}
     control = StepControl(; target_contraction = nothing, target_correction = nothing, target_turn = nothing, max_step_growth = E(2), max_step = one(E))
     corrector = Newton(; max_iterations = 8, converged = Settled(settle), contraction_limit = one(E) / 2)
     return accepted(unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; corrector, step_control = control); first_step = one(E) / 2)))
@@ -199,7 +196,7 @@ step throws.
 function bounded_steps(tracer::T, bound::Bound{E}, limit::Integer)::Tuple{T, Vector{AcceptedStep{E}}} where {E <: Real, T <: Tracer{E}}
     steps = AcceptedStep{E}[]
     while tracer.point[bound.coordinate] != bound.value && length(steps) < limit
-        tracer, step = accepted(tracer, bound)
+        (; tracer, step) = accepted(tracer, bound)
         push!(steps, step)
     end
     return tracer, steps
@@ -260,7 +257,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             tracer = unwrap(init(CurveProblem(Pitchfork(zero(E)), start, E[0, 1]), settings; first_step = E(3) / 10))
             @test tracer.orientation == expected == sign(det([tracer.work.jacobian; tracer.tangent']))
             for _ in 1:6
-                tracer, _ = accepted(tracer)
+                tracer = accepted(tracer).tracer
                 @test tracer.orientation == expected == sign(det([tracer.work.jacobian; tracer.tangent']))
             end
             # Only the fallback fills the matrix of the second factorization.
@@ -273,7 +270,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         tracer = unwrap(init(CurveProblem(Pitchfork(zero(E)), E[0, -1], E[0, 1]), settings; first_step = E(3) / 10))
         steps = AcceptedStep{E}[]
         for _ in 1:6
-            tracer, step = accepted(tracer)
+            (; tracer, step) = accepted(tracer)
             push!(steps, step)
         end
         @test !any(step -> step.refusals > 0, steps)
@@ -290,7 +287,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         tracer = unwrap(init(CurveProblem(Fold(), E[-1, 1], E[1, -1]), algorithm(E); first_step = E(1) / 100))
         for _ in 1:30
             before = tracer.step_length
-            tracer, step = accepted(tracer)
+            (; tracer, step) = accepted(tracer)
             @test step.step_length <= before
             @test tracer.step_length <= 2 * step.step_length * (1 + eps(E))
             @test tracer.step_length <= one(E) / 2
@@ -318,14 +315,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         """A tracer of `steps` accepted steps on the circle of radius 2 from `(2, 0)`, so its arrays hold that trace."""
         function stepped(steps::Integer)::Tracer
             tracer = unwrap(init(CurveProblem(Circle(E(2)), E[2, 0], E[0, 1]), settings; first_step = step))
-            foreach(_ -> ((tracer, _) = accepted(tracer)), 1:steps)
+            foreach(_ -> (tracer = accepted(tracer).tracer), 1:steps)
             return tracer
         end
         """The start and the points of `count` accepted steps from `tracer`."""
         function points(tracer::Tracer, count::Integer)::Vector{Vector{E}}
             visited = [copy(tracer.point)]
             for _ in 1:count
-                tracer, _ = accepted(tracer)
+                tracer = accepted(tracer).tracer
                 push!(visited, copy(tracer.point))
             end
             return visited
@@ -355,7 +352,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         settings, first_step = algorithm(E), E(1) / 10
         problem = CurveProblem(Circle(E(2)), E[2, 0], E[0, 1])
         old = unwrap(init(problem, settings; first_step))
-        old, _ = accepted(old)
+        old = accepted(old).tracer
         borrowed = CurveProblem(problem.system!!, old.point, old.tangent)
         expected = unwrap(init(borrowed, settings; first_step))
         restarted = unwrap(reinit!!(old, borrowed; first_step))
@@ -411,23 +408,13 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test_throws "differ in width" reinit!!(old_tracer, wrong_width; first_step)
     end
 
-    @testset "reinit!! starts a fresh tracer for GPU array storage" begin
-        settings, first_step = algorithm(E), E(1) / 10
-        old_problem = CurveProblem(Circle(E(2)), JLArray(E[2, 0]), JLArray(E[0, 1]))
-        problem = CurveProblem(Circle(E(2)), JLArray(E[0, 2]), JLArray(E[-1, 0]))
-        old = unwrap(init(old_problem, settings; first_step))
-        restarted = unwrap(reinit!!(old, problem; first_step))
-        @test Array(restarted.point) == E[0, 2]
-        @test Array(old.point) == E[2, 0]
-    end
-
     @testset "a point metric freezes at the start and at every accepted point, and the step uses it" begin
         metric = CountingMetric(Ref(0))
         settings = algorithm(E; metric, turn_metric = FixedWeights(ones(E, 2)))
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))
         @test metric.freezes[] == 1
         for steps in 1:3
-            tracer, _ = accepted(tracer)
+            tracer = accepted(tracer).tracer
             @test metric.freezes[] == steps + 1
             @test tracer.metric.weights == 1 .+ abs.(tracer.point)
             # The tangent has unit length in the metric frozen at its point.
@@ -510,7 +497,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             max_step = E(1),
         )
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; step_control = control); first_step = one(E)))
-        tracer, step = accepted(tracer)
+        (; tracer, step) = accepted(tracer)
         @test step.refusals > 0
         @test step.turn <= 2 * control.target_turn
     end
@@ -523,7 +510,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             max_step = E(1),
         )
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; step_control = control); first_step = E(4) / 5))
-        tracer, step = accepted(tracer)
+        (; tracer, step) = accepted(tracer)
         @test step.refusals == 1
         @test step.step_length ≈ E(4) / 5 / (atan(E(4) / 3) * 10) rtol = 1 // 100
     end
@@ -535,14 +522,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             max_step = E(1),
         )
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; step_control = control); first_step = E(1) / 1000))
-        tracer, _ = accepted(tracer)
+        tracer = accepted(tracer).tracer
         @test tracer.step_length == E(2) / 1000
     end
 
     @testset "the corrector settles where its last correction passes, and that correction is the settle error" begin
         # A half step up the unit circle corrects by 0.125, 8.9e-3, 4.6e-5 and about 1e-9.
         for (settle, iterations) in ((one(E) / 500, 3), (one(E) / 50_000, 4))
-            tracer, step = half_circle_step(settle)
+            (; tracer, step) = half_circle_step(settle)
             @test step.iterations == iterations
             @test abs(hypot(tracer.point...) - 1) <= settle
             @test tracer.settle_error ≈ hypot((tracer.point .- tracer.work.previous)...)
@@ -560,7 +547,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             problem = CurveProblem(ellipse!!, E[1, 0], E[0, 1])
             control = StepControl(; target_contraction = nothing, target_correction = nothing, target_turn = nothing, max_step_growth = E(2), max_step = one(E))
             corrector = Newton(; max_iterations = 8, converged = Settled(settle), contraction_limit = one(E) / 2)
-            tracer, _ = accepted(unwrap(init(problem, algorithm(E; corrector, step_control = control); first_step)))
+            tracer = accepted(unwrap(init(problem, algorithm(E; corrector, step_control = control); first_step))).tracer
             moves = abs.(tracer.point .- tracer.work.previous)
             maximum(moves) <= settle && isapprox(tracer.settle_error, hypot(moves...); rtol = sqrt(eps(E)))
         end
@@ -568,7 +555,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
 
     @testset "a custom distance measures corrections" begin
         settings = algorithm(E; corrector = Newton(; max_iterations = 8, converged = Settled(tolerance), contraction_limit = one(E) / 2, distance = LargestMove()))
-        _, step = accepted(unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10)))
+        step = accepted(unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))).step
         @test step.first_correction > 0
     end
 
@@ -579,7 +566,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             max_step = one(E), reach = one(E) / 4,
         )
         problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
-        _, step = accepted(unwrap(init(problem, algorithm(E; step_control = control); first_step = E(3) / 4)))
+        step = accepted(unwrap(init(problem, algorithm(E; step_control = control); first_step = E(3) / 4))).step
         @test (step.refusals, step.step_length) == (1, E(3) / 8)
         failure = failed_step(unwrap(init(problem, algorithm(E; step_control = control, max_refusals = 0); first_step = E(3) / 4)))
         @test isa_variant(failure, StepFailure.TooManyRefusals) && failure.last_refusal == FarFromPredictor
@@ -604,7 +591,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         for (split_check, point, refusals) in ((check, E[1 // 8, 1 // 2], 1), (nothing, E[-1 // 5, 1], 0))
             tracer = untargeted(ParabolaAndLine(), E[0, 0], E[0, 1]; first_step = 1, orientation_check = nothing, split_check)
-            tracer, step = accepted(tracer)
+            (; tracer, step) = accepted(tracer)
             @test tracer.point ≈ point atol = 100 * tolerance
             @test step.refusals == refusals
         end
@@ -614,7 +601,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         failure = failed_step(untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, split_check = check, max_refusals = 0))
         @test isa_variant(failure, StepFailure.TooManyRefusals) && failure.last_refusal == SplitMismatch
-        @test last(accepted(untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, max_refusals = 0))).step_length == 1
+        @test accepted(untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, max_refusals = 0)).step.step_length == 1
     end
 
     @testset "a failed half step refuses before the distance sees its rejected point, and the buffers come back" begin
@@ -631,7 +618,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         tracer, refuses = PathFollowing.split_refused!!(nothing, tracer, check, zero(E), nothing, false, one(E))
         @test (refuses, tracer.work.iterate, tracer.work.candidate, tracer.work.previous) == (true, E[0, 1], E[0, 1], E[0, 7 // 8])
         # The retries: SplitMismatch at 1, NotFiniteResidual at 1/2 (in the band), and 1/4 lies on its edge.
-        tracer, step = accepted(banded(60))
+        (; tracer, step) = accepted(banded(60))
         @test (step.refusals, step.step_length, tracer.point) == (2, one(E) / 4, E[0, 1 // 4])
     end
 
@@ -639,7 +626,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; split_check = check); first_step = E(1) / 10))
         bound = Bound(2, E(1) / 20)
-        tracer, step = accepted(tracer, bound)
+        (; tracer, step) = accepted(tracer, bound)
         @test step.refusals == 0
         @test tracer.point[2] == bound.value
         @test tracer.point[1] ≈ sqrt(1 - bound.value^2) atol = 100 * tolerance
@@ -649,7 +636,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # `CountingMetric` weighs each coordinate by 1 + |xᵢ|, so the metric frozen at the start measures another length.
         problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
         tracer = unwrap(init(problem, algorithm(E; tolerance = one(E) / 100, metric = CountingMetric(Ref(0))); first_step = E(1) / 2))
-        tracer, _ = accepted(tracer)
+        tracer = accepted(tracer).tracer
         scratch = similar(tracer.point)
         at_point = PathFollowing.metric_distance(tracer.metric, scratch, tracer.work.previous, tracer.point)
         at_start = PathFollowing.metric_distance(frozen_metric(CountingMetric(Ref(0)), problem.start), scratch, tracer.work.previous, tracer.point)
@@ -672,7 +659,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     @testset "a predictor that reaches the bound is cut there and lands with the value exact" begin
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
         bound = Bound(2, E(1) / 20)
-        tracer, step = accepted(tracer, bound)
+        (; tracer, step) = accepted(tracer, bound)
         @test tracer.point[2] == bound.value
         @test tracer.point[1] ≈ sqrt(1 - bound.value^2) atol = 100 * tolerance
         # The next step grows from the cut predictor, by at most max_step_growth.
@@ -684,8 +671,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     @testset "a step short of the bound moves as without one" begin
         free = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
         bounded = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
-        free, _ = accepted(free)
-        bounded, _ = accepted(bounded, Bound(2, E(1) / 4))
+        free = accepted(free).tracer
+        bounded = accepted(bounded, Bound(2, E(1) / 4)).tracer
         @test (bounded.point, bounded.tangent, bounded.step_length) == (free.point, free.tangent, free.step_length)
     end
 
@@ -707,7 +694,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         settings = algorithm(E; step_control = control, max_refusals = 2)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(100)))
         bound = Bound(2, E(9) / 10)
-        tracer, step = accepted(tracer, bound)
+        (; tracer, step) = accepted(tracer, bound)
         @test step.refusals >= 1
         @test step.step_length < E(9) / 10
         tracer, _ = bounded_steps(tracer, bound, 40)
@@ -724,15 +711,15 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # Up x = y from (1, 1), y = nextfloat(1) is one ulp away. Judging the cut predictor failed this as Unresolved.
         tracer = unwrap(init(CurveProblem(Line(), E[1, 1], E[1, 1]), algorithm(E); first_step = E(1) / 10))
         bound = Bound(2, nextfloat(one(E)))
-        tracer, _ = accepted(tracer, bound)
+        tracer = accepted(tracer, bound).tracer
         @test tracer.point[2] == bound.value
         @test tracer.point[1] ≈ bound.value atol = 4 * eps(E)
         # An uncut step ends one ulp short of the bound, and the next step lands on it.
         tracer = unwrap(init(CurveProblem(Line(), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 10))
-        tracer, step = accepted(tracer, Bound(2, one(E)))
+        (; tracer, step) = accepted(tracer, Bound(2, one(E)))
         @test step.step_length == E(1) / 10
         bound = Bound(2, nextfloat(tracer.point[2]))
-        tracer, _ = accepted(tracer, bound)
+        tracer = accepted(tracer, bound).tracer
         @test tracer.point[2] == bound.value
     end
 
@@ -764,7 +751,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         tracer, outcome = step!!(unwrap(init(line, floored(1 // 2); first_step = E(1) / 4)))
         @test unwrap_error(outcome) == StepFailure.ShortStep{E}(NoRefusal, 0)
         @test tracer.step_length == E(1) / 4 && tracer.steps == 0
-        _, step = accepted(unwrap(init(line, floored(prevfloat(E(1) / 2)); first_step = E(1) / 4)))
+        step = accepted(unwrap(init(line, floored(prevfloat(E(1) / 2)); first_step = E(1) / 4))).step
         @test step.step_length == E(1) / 4
         # Each refusal halves the step: 1/4, 1/8, 1/16 and 1/32 are refused, and 1/64 has length 1/32.
         targets = (; target_contraction = nothing, target_correction = nothing, target_turn = nothing)
@@ -774,7 +761,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap_error(outcome) == StepFailure.ShortStep{E}(AcceptRefused, 4)
         @test tracer.step_length == E(1) / 64
         # A NaN measure ends no trace.
-        _, step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _, _) -> E(NaN), one(E))); first_step = E(1) / 4)))
+        step = accepted(unwrap(init(line, algorithm(E; min_step = MinimumStep((_, _, _) -> E(NaN), one(E))); first_step = E(1) / 4))).step
         @test step.step_length == E(1) / 4
         # A negative or NaN floor would stop no step.
         for invalid in (-one(E), E(NaN))
@@ -790,7 +777,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test tracer.point ≈ [sqrt(E(19)) / 10, E(9) / 10] atol = 100 * tolerance
         # y = 1/2 lies behind the start, so the same step stays above it.
         tracer = untargeted(Circle(one(E)), E[3, 4] ./ 5, E[-1, 0]; first_step = E(4) / 5)
-        tracer, _ = accepted(tracer, Bound(2, one(E) / 2))
+        tracer = accepted(tracer, Bound(2, one(E) / 2)).tracer
         @test tracer.point ≈ E[-7, 24] ./ 25 atol = 100 * tolerance
     end
 
@@ -811,7 +798,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # From (1, 0) toward rising y the step of 4/5 ends at (3/5, 4/5); y = -1/10 lies behind, at (√99/10, -1/10).
         tracer = untargeted(Circle(one(E)), E[1, 0], E[0, 1]; first_step = E(4) / 5)
         bound = Bound(2, -E(1) / 10)
-        tracer, _ = accepted(tracer, bound)
+        tracer = accepted(tracer, bound).tracer
         @test tracer.point ≈ E[3, 4] ./ 5 atol = 100 * tolerance
         tracer, _ = bounded_steps(tracer, bound, 20)
         @test tracer.point ≈ [-sqrt(E(99)) / 10, -E(1) / 10] atol = 100 * tolerance
@@ -926,26 +913,12 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         end
     end
 
-    @testset "a trace on a GPU array type stays on it and follows the CPU trace, bounded or not" begin
-        # JLArrays refuses scalar indexing as a GPU does, so any element-by-element access throws here.
-        for linear_solver in (LUFactorization(), QRFactorization()), bound in (nothing, Bound(2, E(3) / 4))
-            # LU keeps the factors the orientation sign reads; QR makes the tracer factor `[J; tᵀ]` itself.
-            settings = algorithm(E; linear_solver)
-            host = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))
-            device = unwrap(init(CurveProblem(Circle(one(E)), JLArray(E[1, 0]), JLArray(E[0, 1])), settings; first_step = E(1) / 10))
-            @test all(array -> array isa JLArray, (device.point, device.work.jacobian, device.work.bordered, device.linear.oriented, device.metric.weights))
-            # The bound at y = 3/4 lies 0.85 of arc away, 9 steps of 0.1: the cap only stops a trace that never lands.
-            limit = isnothing(bound) ? 8 : 20
-            while device.steps < limit && (isnothing(bound) || host.point[bound.coordinate] != bound.value)
-                host, _ = accepted(host, bound)
-                device, _ = accepted(device, bound)
-                @test Array(device.point) ≈ host.point rtol = 10 * tolerance
-                @test device.orientation == host.orientation == 1
-            end
-            # The bound stops both traces on it, its value exact.
-            @test isnothing(bound) || Array(device.point)[2] == host.point[2] == bound.value
-            @test all(iszero, Array(device.linear.oriented)) == (linear_solver isa LUFactorization)
-        end
+    @testset "set_element!! writes a GPU array in place" begin
+        array = JLArray(E[1, 2])
+        @test PathFollowing.set_element!!(array, 2, E(5)) === array && Array(array) == E[1, 5]
+    end
+
+    @testset "host weights of any vector type freeze onto a GPU array type" begin
         # Host weights of any vector type reach the device in one copy, never element by element.
         for weights in (E[1, 2], E(1):E(1):E(2), view(E[1, 2, 3], 1:2))
             frozen = frozen_metric(FixedWeights(weights), JLArray(E[1, 0]))
@@ -1209,7 +1182,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     end
 
     @testset "a GroupBarrier throws when it synchronizes outside a kernel" begin
-        @test_throws "@synchronize used outside kernel" PathFollowing.synchronize_lanes(GroupBarrier())
+        @test_throws "Group barrier used outside kernel" PathFollowing.synchronize_lanes(GroupBarrier())
     end
 
     @testset "a CPU-backend kernel of one-lane workgroups traces each start in group memory as a Vector start traces" begin
@@ -1306,6 +1279,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin
         bound = Bound(2, E(3) / 4)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
+        exhausted = PathFollowing.stepped_to_bound!!(nothing, tracer, bound, 0)
+        @test exhausted.failed && exhausted.failure == StepFailure.TooManySteps{E}() && exhausted.tracer.steps == 0
         tracer, landed = land!!(tracer, bound, 2)
         @test tracer.steps == 2 && unwrap_error(landed) == StepFailure.TooManySteps{E}()
         edge = unwrap(init(CurveProblem(Edge(one(E), true), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 4))
@@ -1339,14 +1314,28 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap_error(landing_result(expected[5])) == unwrap_error(init(problems[5], settings; first_step = first_steps[5]))
         landings = land_batch(problems, settings, first_steps, bound, 40; workgroupsize = 2)
         @test landings isa Vector{eltype(expected)} && isequal(landings, expected)
-        # JLArrays 0.3 defines no `synchronize`, so land_batch refuses it; its kernel launch returns once it has finished.
-        @test_throws "defines no KernelAbstractions.synchronize" land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
-        device_landings = similar(JLArray(problems), eltype(expected))
-        PathFollowing.land_kernel!(JLBackend(), 2)(device_landings, JLArray(problems), settings, JLArray(first_steps), bound, 40; ndrange = length(problems))
-        @test isequal(collect(device_landings), expected)
-        # KernelAbstractions 0.9 drops the kernel's source lines: its method points to no file (Julia 1.13) or into
-        # MacroTools (1.14). Once it points to landing.jl, delete the COV_EXCL markers there.
-        @test !endswith(string(only(methods(PathFollowing.cpu_land_kernel!)).file), "landing.jl")
+        device_landings = land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
+        # JLArrays runs the kernel compiled by PoCL, which rounds apart from the host.
+        records = Array(device_landings)
+        results = landing_result.(records)
+        @test device_landings isa JLArray && is_error.(results) == is_error.(outcomes)
+        @test all(isapprox(landed.point, host.point; atol = 10 * tolerance, nans = true) for (landed, host) in zip(records, expected))
+        @test all(landing -> landing.point[2] == bound.value, records[[1, 2, 4]])
+        @test unwrap_error(results[3]) == StepFailure.TooManySteps{E}() && records[3].steps == 40
+        @test unwrap_error(results[5]) == StepFailure.NotFiniteStart{E}()
+        @test iszero(records[5].steps) && iszero(records[5].step_length)
+    end
+
+    @testset "a compiled batch landing preserves a refused step's failure payload" begin
+        start = SVector{2, E}(0, 0)
+        problem = CurveProblem(Edge(E(1) / 10, true), start, SVector{2, E}(1, 1))
+        first_step = E(1) / 4
+        settings = static_algorithm(E; max_refusals = 0)
+        # The first predictor enters the singular region before it reaches the bound.
+        records = land_batch(JLArray([problem]), settings, JLArray([first_step]), Bound(2, one(E)), 1; workgroupsize = 1)
+        record = only(Array(records))
+        @test record.point == start && iszero(record.steps) && record.step_length == first_step
+        @test unwrap_error(landing_result(record)) == StepFailure.TooManyRefusals(SingularSystem, first_step, 1)
     end
 
     @testset "land_batch aborts loud when a callback throws in a work item past the host's check" begin
@@ -1358,6 +1347,21 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             caught
         end
         @test occursin("BrittleCircle past radius 2", sprint(showerror, thrown))
+    end
+
+    @testset "CPU batch scheduling does not allocate an index for each chunk" begin
+        start = SVector{2, E}(1, 0)
+        problem = CurveProblem(Circle(one(E)), start, SVector{2, E}(0, 1))
+        problems = fill(problem, 8192)
+        first_steps = fill(E(1) / 10, length(problems))
+        landings = similar(problems, Landing{typeof(start), E})
+        backend, settings, bound = KernelAbstractions.CPU(), static_algorithm(E), Bound(2, zero(E))
+        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, Int32(0), Int32(1))
+        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
+        one_per_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, 1)
+        one_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
+        @test one_per_chunk <= one_chunk + length(problems) * (sizeof(Int) ÷ 2)
+        @test all(landing -> landing.point == start && iszero(landing.steps), landings)
     end
 
     @testset "land_batch checks on the host every input that init or a work item would throw on" begin
@@ -1385,8 +1389,13 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             @test_throws ArgumentError land_batch(storage(typeof(circle)[]), static_algorithm(E), storage(E[]), bound, -1; workgroupsize = 1)
         end
         @test isnothing(PathFollowing.check_batch([circle, circle], static_algorithm(E), E[1 // 10, 1 // 5], bound, 1))
-        @test_throws "defines no KernelAbstractions.synchronize" PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), JLArray(E[1 // 10]), bound, 1)
+        @test isnothing(PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), JLArray(E[1 // 10]), bound, 1))
         @test_throws "the problems' device" PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), E[1 // 10], bound, 1)
+        problems = [circle]
+        landings = similar(problems, Landing{typeof(circle.start), E})
+        @test_throws "defines no KernelAbstractions.synchronize" PathFollowing.run_landings!(
+            UnsynchronizedBackend(), landings, problems, static_algorithm(E), E[1 // 10], bound, 20, 1,
+        )
         # A work item would read coordinate 3 of a 2-coordinate point and throw a BoundsError.
         @test_throws ArgumentError land_batch([circle], static_algorithm(E), E[1 // 10], Bound(3, E(3) / 4), 20; workgroupsize = 1)
     end
@@ -1478,10 +1487,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
 end
 
 @testset "CUDA parity shards split the configurations and refuse a shard past them" begin
-    @test chosen_configs(String[], 12) == 1:12 && isempty(chosen_configs(["timing"], 12))
+    @test chosen_configs(String[], 12) == 1:12
+    for part in ("dense", "timing", "solve")
+        @test isempty(chosen_configs(view([part], 1:1), 12))
+    end
     @test sort(reduce(vcat, [collect(chosen_configs(["parity", string(shard), "5"], 12)) for shard in 1:5])) == 1:12
     @test_throws "holds no configuration" chosen_configs(["parity", "13", "13"], 12)
     @test_throws "holds no configuration" chosen_configs(["parity", "0", "3"], 12)
+    @test_throws "`parity SHARD SHARDS`" chosen_configs(["sparse"], 12)
     @test_throws "`parity SHARD SHARDS`" chosen_configs(["parity", "1"], 12)
 end
 
@@ -1501,7 +1514,7 @@ chosen(BigFloat) && @testset "PathFollowing BigFloat: the orientation check runs
         tracer = unwrap(init(CurveProblem(Pitchfork(zero(BigFloat)), BigFloat[0, -1], BigFloat[0, 1]), settings; first_step = big(3) / 10))
         steps = AcceptedStep{BigFloat}[]
         for _ in 1:6
-            tracer, step = accepted(tracer)
+            (; tracer, step) = accepted(tracer)
             push!(steps, step)
         end
         # Steps across the bifurcation point flip the sign and are refused.

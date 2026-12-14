@@ -13,13 +13,8 @@ function land!!(
         bound::Bound{E},
         max_steps::Integer,
     )::Tuple{T, Result{viewed_type(M, V), StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
-    check_memory(memory, tracer)
-    checked_limit(:max_steps, max_steps)
-    while !on_bound(bound, stored_view(memory, tracer.point))
-        limit_reached(max_steps, tracer.steps) && return tracer, Err(StepFailure.TooManySteps{E}())
-        tracer, stepped = step!!(memory, tracer, bound)
-        is_error(stepped) && return tracer, Err(unwrap_error(stepped))
-    end
+    (; tracer, failed, failure) = stepped_to_bound!!(memory, tracer, bound, max_steps)
+    failed && return tracer, Err(failure)
     return tracer, Ok(copy(stored_view(memory, tracer.point)))
 end
 
@@ -29,6 +24,27 @@ function land!!(
         max_steps::Integer,
     )::Tuple{T, Result{V, StepFailure.Type{E}}} where {E <: Real, V <: AbstractVector{E}, T <: Tracer{E, V}}
     return land!!(nothing, tracer, bound, max_steps)
+end
+
+"""
+Advance the tracer to the bound or the first failure.
+Read `failure` when `failed` is true.
+Return the failure directly so Julia 1.14 can compile the landing kernel.
+"""
+function stepped_to_bound!!(
+        memory::M,
+        tracer::T,
+        bound::Bound{E},
+        max_steps::Integer,
+    )::NamedTuple{(:tracer, :failed, :failure), Tuple{T, Bool, StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
+    check_memory(memory, tracer)
+    checked_limit(:max_steps, max_steps)
+    while !on_bound(bound, stored_view(memory, tracer.point))
+        limit_reached(max_steps, tracer.steps) && return (; tracer, failed = true, failure = StepFailure.TooManySteps{E}())
+        tracer, stepped = step!!(memory, tracer, bound)
+        is_error(stepped) && return (; tracer, failed = true, failure = unwrap_error(stepped))
+    end
+    return (; tracer, failed = false, failure = StepFailure.TooManySteps{E}())
 end
 
 """
@@ -56,17 +72,18 @@ end
 """
     land_batch(problems, algorithm, first_steps, bound, max_steps; workgroupsize)
 
-Trace each of `problems` from its start to `bound`, one KernelAbstractions work item each, on the device that holds
-`problems`: `init` with its first step from `first_steps`, then `land!!` with its `max_steps`. Return a `Landing` for each, in an array
-on that device, once the device has finished.
+Trace each problem from its start to `bound` on the device that holds `problems`.
+Use its first step from `first_steps` and its step budget from `max_steps`.
+Return one `Landing` per problem on the same device after all traces finish.
 
 Each start must be static (an `SVector`), with `linear_solver = StaticLU()`, and `algorithm` and the problems isbits.
-`workgroupsize` is the work items per group: the CPU backend runs each group on one thread, so use a small group there.
+On a device, launch one work item per problem and use `workgroupsize` work items per group.
+On the CPU, use Julia threads to process up to `workgroupsize` problems per loop iteration.
+If a CPU trace throws, the caller receives the thread's exception.
 
 An exception in a work item aborts the whole launch, so the host checks the inputs first (`check_batch`). A device
 cannot catch an exception, so a callback that throws in a work item still aborts the batch: `system!!`, `converged`,
-`distance`, `accept` or a metric. So does a `system!!` that returns other array types at another point. The backend
-must define `KernelAbstractions.synchronize`; JLArrays 0.3 does not.
+`distance`, `accept` or a metric. So does a `system!!` that returns other array types at another point.
 """
 function land_batch(
         problems::AbstractVector{<:CurveProblem{<:Any, V}},
@@ -80,10 +97,52 @@ function land_batch(
     budget = checked_limit(:max_steps, max_steps)
     landings = similar(problems, Landing{V, E})
     isempty(problems) && return landings
-    backend = KernelAbstractions.get_backend(problems)
-    land_kernel!(backend, Int(workgroupsize))(landings, problems, algorithm, first_steps, bound, budget; ndrange = length(problems))
-    KernelAbstractions.synchronize(backend)
+    run_landings!(KernelAbstractions.get_backend(problems), landings, problems, algorithm, first_steps, bound, budget, Int(workgroupsize))
     return landings
+end
+
+"""Land each of `problems` into `landings`, in one kernel launch on `backend`."""
+function run_landings!(
+        backend::KernelAbstractions.Backend,
+        landings::AbstractVector,
+        problems::AbstractVector,
+        algorithm::PseudoArclength,
+        first_steps::AbstractVector,
+        bound::Bound,
+        max_steps::Integer,
+        workgroupsize::Integer,
+    )::Nothing
+    applicable(KernelAbstractions.synchronize, backend) ||
+        throw(ArgumentError(lazy"$backend defines no KernelAbstractions.synchronize"))
+    land_kernel!(backend, workgroupsize)(landings, problems, algorithm, first_steps, bound, max_steps; ndrange = length(problems))
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+Land each of `problems` into `landings` on Julia's threads. KernelAbstractions' CPU backend compiles a kernel as a GPU
+does: it refuses recursion and arrays in arguments, and drops an exception's message.
+"""
+function run_landings!(
+        ::KernelAbstractions.CPU,
+        landings::AbstractVector,
+        problems::AbstractVector,
+        algorithm::PseudoArclength,
+        first_steps::AbstractVector,
+        bound::Bound,
+        max_steps::Integer,
+        workgroupsize::Integer,
+    )::Nothing
+    indices = eachindex(landings, problems, first_steps)
+    last_position = lastindex(indices)
+    Threads.@threads for chunk_start in firstindex(indices):workgroupsize:last_position
+        chunk_end = chunk_start + min(workgroupsize - 1, last_position - chunk_start)
+        for position in chunk_start:chunk_end
+            index = indices[position]
+            landings[index] = landed(problems[index], algorithm, first_steps[index], bound, max_steps)
+        end
+    end
+    return nothing
 end
 
 """
@@ -109,19 +168,16 @@ function check_batch(
     # One reduction on the device.
     mapreduce(valid_first_step, &, first_steps; init = true) || throw(ArgumentError("every first step must be positive and finite"))
     CommonSolve.init(element(problems, 1), algorithm; first_step = element(first_steps, 1))
-    # Checked before the launch, so a backend without it fails before the work.
-    applicable(KernelAbstractions.synchronize, backend) || throw(ArgumentError(lazy"$backend defines no KernelAbstractions.synchronize"))
     return nothing
 end
 
-# KernelAbstractions 0.9's @kernel drops these source lines, so no run counts them (fixed in 0.10, JuliaGPU/KernelAbstractions.jl#734).
-# The land_batch testsets run this kernel; a test fails once the lines survive, to remove these markers.
-# COV_EXCL_START
-@kernel function land_kernel!(landings, @Const(problems), algorithm, @Const(first_steps), bound, max_steps)
+@kernel function land_kernel!(
+        landings::AbstractVector, @Const(problems::AbstractVector), algorithm::PseudoArclength,
+        @Const(first_steps::AbstractVector), bound::Bound, max_steps::Integer,
+    )
     index = @index(Global, Linear)
     landings[index] = landed(problems[index], algorithm, first_steps[index], bound, max_steps)
 end
-# COV_EXCL_STOP
 
 """`problem` traced from its start to `bound` (`land!!`), as a `Landing`."""
 function landed(
@@ -129,12 +185,11 @@ function landed(
         algorithm::PseudoArclength,
         first_step::E,
         bound::Bound{E},
-        max_steps::Int,
+        max_steps::Integer,
     )::Landing{V, E} where {E <: Real, V <: SVector{<:Any, E}}
     started = CommonSolve.init(problem, algorithm; first_step)
     # A trace that fails at its start holds no step.
     is_error(started) && return Landing(problem.start, 0, zero(E), some(unwrap_error(started)))
-    tracer, outcome = land!!(unwrap(started), bound, max_steps)
-    is_error(outcome) || return Landing(tracer.point, tracer.steps, tracer.step_length, none(StepFailure.Type{E}))
-    return Landing(tracer.point, tracer.steps, tracer.step_length, some(unwrap_error(outcome)))
+    (; tracer, failed, failure) = stepped_to_bound!!(nothing, unwrap(started), bound, max_steps)
+    return Landing(tracer.point, tracer.steps, tracer.step_length, failed ? some(failure) : none(StepFailure.Type{E}))
 end

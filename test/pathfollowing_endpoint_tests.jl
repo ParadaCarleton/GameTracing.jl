@@ -2,6 +2,7 @@ using ErrorTypes: is_error, unwrap, unwrap_error
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
 using PathFollowing: PathFollowing, GroupLU, GroupMemory, GroupVector, LoneLane, group_array, reset_memory!
 using Random: Xoshiro
+using StaticArrays: SMatrix, SVector
 
 """
 The passes of games.jl that both engines trace in `element`: `(; name, pass, width, target)`. Every pass shape the
@@ -292,6 +293,14 @@ end
 group_pass(pass::LinearGainPass)::LinearGainPass = pass
 group_pass(pass::Any)::HostedPass = HostedPass(pass)
 
+"""`pass` on static arrays: a kernel's arguments are plain bits."""
+function static_pass(pass::LinearGainPass)::LinearGainPass
+    width = length(pass.stand_alone)
+    return LinearGainPass(SMatrix{width, width}(pass.interaction), SVector{width}(pass.stand_alone))
+end
+
+static_pass(pass::ThresholdPass)::ThresholdPass = pass
+
 @testset "trace_start in group memory keeps only the start taken, and it equals the Vector start ($element)" for element in (Float32, widen(Float32))
     for (; pass, width) in endpoint_cases(element)
         hosted = group_pass(pass)
@@ -466,7 +475,7 @@ end
     grouped = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU())
     kernel = endpoint_kernel!(KernelAbstractions.CPU(), 1)
     for (; pass, width, target) in endpoint_cases(element)[1:2]
-        hosted = group_pass(pass)
+        hosted = static_pass(pass)
         reference = unwrap(trace_endpoint(LogitGame(pass, target), width, PathFollowingSettings{element}(; max_steps = STEP_BUDGET)))
         for (_, result) in kernel_results(kernel, LogitGame(hosted, target), accepting_plan(grouped, hosted, width), width, 2, element)
             @test maximum(abs, unwrap(result).logits .- reference.logits) <= settle_bound(grouped.distance, pass, reference.logits)
@@ -478,8 +487,10 @@ end
     # No tolerance and no ulps: a check lands only where its correction moves nothing.
     strict = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU(), endpoint_tolerance = 0, endpoint_ulps = 0)
     kernel, unsettled = endpoint_kernel!(KernelAbstractions.CPU(), 1), 0
-    for width in 2:7
-        pass = random_linear_pass(Xoshiro(width), width, element)
+    # One width: each width is another kernel to compile.
+    width = 4
+    for seed in 2:7
+        pass = static_pass(random_linear_pass(Xoshiro(seed), width, element))
         (point, result), = kernel_results(kernel, LogitGame(pass, element(4)), accepting_plan(strict, pass, width), width, 1, element)
         if is_error(result)
             # The failure holds the check's iterate, whose move from the endpoint is the correction it records.
@@ -487,7 +498,8 @@ end
             failure = unwrap_error(result)
             @test stalls_off_endpoint(failure, point)
             moved = GameTracing.log_probability_change(point, failure.cause.stall.iterate, GameTracing.logit_ranges(pass))
-            @test isapprox(moved, failure.cause.stall.correction; rtol = sqrt(eps(element)))
+            # The correction is a difference of near-equal numbers, and the kernel rounds apart from the host.
+            @test isapprox(moved, failure.cause.stall.correction; rtol = sqrt(eps(element)), atol = 4 * eps(element))
         else
             @test iszero(unwrap(result).logit_accuracy)
         end

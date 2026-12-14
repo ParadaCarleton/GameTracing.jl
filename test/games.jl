@@ -153,10 +153,9 @@ function (pass::ThresholdPass)(
         logits::AbstractVector{E},
         ::Real,
     )::Tuple{G, S, P} where {E <: Real, G <: AbstractVector, S <: AbstractMatrix, P <: AbstractVector}
-    stays = inv.(one(E) .+ exp.(pass.threshold .- logits))
-    gain .= pass.amplitude .* stays
-    gain_slope .= reshape(pass.amplitude .* stays .* (one(E) .- stays), 1, 1)
-    fill!(gain_precision_slope, zero(E))
+    gain = @into!! gain .= pass.amplitude .* inv.(one(E) .+ exp.(pass.threshold .- logits))
+    gain_slope = @into!! gain_slope .= pass.amplitude .* logistic_slope.(transpose(logits) .- pass.threshold)
+    gain_precision_slope = @into!! gain_precision_slope .= zero(E)
     return gain, gain_slope, gain_precision_slope
 end
 

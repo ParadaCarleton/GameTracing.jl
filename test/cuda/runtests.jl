@@ -1,6 +1,6 @@
 # `endpoint_record!!` on CUDA: one compile per float type lands `LinearGainPass` games of 1 to 16 players where
 # `trace_endpoint` does, with no device allocation or recursion. Timings give µs per correction. Run with
-# `--project=test/cuda`; `timing` runs the timings only.
+# `--project=test/cuda`; use `batch` for batch and array checks or `timing` for timings.
 using GameTracing
 using GameTracing: EndpointPlan, EndpointRecord, EndpointStop, endpoint_record!!, traced_result
 using CUDA: CUDA, CUDABackend, CuArray
@@ -108,6 +108,37 @@ backend = CUDABackend(; always_inline = true)
 println(CUDA.name(CUDA.device()), ", CUDA ", CUDA.runtime_version(), ", CUDA.jl ", pkgversion(CUDA), ", GPUCompiler ", pkgversion(GPUCompiler))
 launched(arguments::NamedTuple, lanes::Integer)::Function =
     () -> endpoint_kernel!(backend)(arguments...; ndrange = lanes * length(arguments.widths), workgroupsize = lanes)
+
+if isempty(ARGS) || ARGS == ["batch"]
+    CUDA.allowscalar(false)
+    @testset "CUDA $element: ThresholdPass writes its gain and slopes on the device" for element in (Float32, widen(Float32))
+        pass = ThresholdPass(element(6), element(3))
+        logits = element[1 // 4]
+        outputs = (zeros(element, 1), zeros(element, 1, 1), zeros(element, 1))
+        device_outputs = map(CuArray, outputs)
+        actual = pass(device_outputs..., CuArray(logits), one(element))
+        expected = pass(outputs..., logits, one(element))
+        @test all(map((device, host) -> isapprox(Array(device), host; rtol = 8 * eps(element)), actual, expected))
+    end
+
+    @testset "CUDA $element: the public batch API agrees with host traces and preserves a failed start" for element in (Float32, widen(Float32))
+        first_game = (element[1 1; 0 0], element[0 1; 0 1])
+        second_game = map(table -> -table, first_game)
+        invalid_game = (element[NaN32 0; 0 0], zeros(element, 2, 2))
+        games = static_game.([first_game, invalid_game, second_game])
+        settings = batch_settings(element)
+        target = element(TARGET)
+        host = logit_solve_lambda_batch(games, target; settings, backend = KernelAbstractions.CPU(), workgroupsize = 2)
+        device = logit_solve_lambda_batch(games, target; settings, backend = CUDABackend(), workgroupsize = 2)
+        @test is_error.(device) == is_error.(host) == [false, true, false]
+        @test unwrap_error(device[2]).cause == unwrap_error(host[2]).cause
+        for index in (1, 3)
+            reference, result = unwrap(host[index]), unwrap(device[index])
+            @test result.lam == reference.lam == target
+            @test isapprox(result.logits, reference.logits; atol = 256 * eps(element))
+        end
+    end
+end
 
 checks_chosen = isempty(ARGS)
 for element in (Float32, widen(Float32))

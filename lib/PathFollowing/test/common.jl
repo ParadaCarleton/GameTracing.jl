@@ -326,14 +326,28 @@ function call_cycle(ir::AbstractString)::Union{Nothing, Vector{String}}
 end
 
 """
-The indices of `configs` CUDA parity configurations that `arguments` choose: `parity SHARD SHARDS` takes every
-`SHARDS`-th from `SHARD`, so processes split the compiles; `timing` and `solve` take none; no arguments take all.
+Select all CUDA parity configurations if `arguments` is empty.
+Use `parity SHARD SHARDS` to select every `SHARDS`-th configuration from `SHARD`.
+Return an empty range for `dense`, `timing`, or `solve`.
 """
-function chosen_configs(arguments::Vector{String}, configs::Integer)::StepRange{Int, Int}
+function chosen_configs(arguments::AbstractVector{<:AbstractString}, configs::Integer)::AbstractRange{<:Integer}
     isempty(arguments) && return 1:1:configs
-    arguments in (["timing"], ["solve"]) && return 1:1:0
-    length(arguments) == 3 && arguments[1] == "parity" || error(lazy"run `parity SHARD SHARDS`, `timing`, `solve` or no part; got $arguments")
+    length(arguments) == 1 && only(arguments) in ("dense", "timing", "solve") && return 1:1:0
+    length(arguments) == 3 && arguments[1] == "parity" ||
+        error(lazy"run `parity SHARD SHARDS`, `dense`, `timing`, `solve` or no part; got $arguments")
     shard, shards = parse(Int, arguments[2]), parse(Int, arguments[3])
     1 <= shard <= min(shards, configs) || error(lazy"shard $shard lies outside 1:$(min(shards, configs)), so it holds no configuration")
     return shard:shards:configs
+end
+
+"""
+Advance `tracer` by one step toward `bound`.
+Return the new tracer and its accepted step.
+Throw if the step fails.
+"""
+function accepted(
+        tracer::T, bound::Union{Nothing, PathFollowing.Bound{E}} = nothing,
+    )::NamedTuple{(:tracer, :step), Tuple{T, PathFollowing.AcceptedStep{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+    tracer, outcome = PathFollowing.step!!(tracer, bound)
+    return (; tracer, step = unwrap(outcome))
 end

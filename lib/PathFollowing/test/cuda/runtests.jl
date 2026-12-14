@@ -7,7 +7,7 @@ using CUDA: CUDA, CUDABackend, CuArray
 using ErrorTypes: is_error, unwrap
 using GPUCompiler: GPUCompiler
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
-using LinearSolve: LUFactorization
+using LinearSolve: LUFactorization, QRFactorization
 using Printf: @printf
 using StaticArrays: SMatrix, SVector
 using Test: @test, @testset
@@ -181,6 +181,43 @@ for E in (Float32, Float64), order in (1, 7, 17, 40)
         matrices, rhs = singular_systems(E, order)
         @test !any(last, host_solves(matrices, rhs))
         @test !any(lanes -> any(last(device_solves(matrices, rhs, lanes))), (32, 256))
+    end
+end
+
+# A mutable trace with a dense factorization. JLArrays has no LU or QR, so a real GPU runs it.
+dense_chosen = isempty(ARGS) || ARGS == ["dense"]
+for E in (Float32, Float64)
+    dense_chosen || break
+    tolerance = sqrt(eps(E))
+    @testset "CUDA $E: a mutable trace stays on the device and follows the CPU trace, bounded or not" begin
+        for linear_solver in (LUFactorization(), QRFactorization()), bound in (nothing, Bound(2, E(3) / 4))
+            # LU keeps the factors the orientation sign reads; QR makes the tracer factor `[J; tᵀ]` itself.
+            settings = algorithm(E; linear_solver)
+            host = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))
+            device = unwrap(init(CurveProblem(Circle(one(E)), CuArray(E[1, 0]), CuArray(E[0, 1])), settings; first_step = E(1) / 10))
+            @test all(array -> array isa CuArray, (device.point, device.work.jacobian, device.work.bordered, device.linear.oriented, device.metric.weights))
+            # The bound at y = 3/4 lies 0.85 of arc away, 9 steps of 0.1: the cap only stops a trace that never lands.
+            limit = isnothing(bound) ? 8 : 20
+            while device.steps < limit && (isnothing(bound) || host.point[bound.coordinate] != bound.value)
+                host = accepted(host, bound).tracer
+                device = accepted(device, bound).tracer
+                @test Array(device.point) ≈ host.point rtol = 10 * tolerance
+                @test device.orientation == host.orientation == 1
+            end
+            # The bound stops both traces on it, its value exact.
+            @test isnothing(bound) || Array(device.point)[2] == host.point[2] == bound.value
+            @test all(iszero, Array(device.linear.oriented)) == (linear_solver isa LUFactorization)
+        end
+    end
+
+    @testset "CUDA $E: reinit!! starts a fresh tracer for GPU array storage" begin
+        settings, first_step = algorithm(E), E(1) / 10
+        old_problem = CurveProblem(Circle(E(2)), CuArray(E[2, 0]), CuArray(E[0, 1]))
+        problem = CurveProblem(Circle(E(2)), CuArray(E[0, 2]), CuArray(E[-1, 0]))
+        old = unwrap(init(old_problem, settings; first_step))
+        restarted = unwrap(reinit!!(old, problem; first_step))
+        @test Array(restarted.point) == E[0, 2]
+        @test Array(old.point) == E[2, 0]
     end
 end
 

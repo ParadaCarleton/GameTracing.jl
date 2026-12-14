@@ -142,7 +142,7 @@ end
 
 `init` of `problem` under `tracer`'s algorithm, on `tracer`'s arrays when they are mutable and in host memory: the work
 arrays zeroed, the metrics frozen again at the start (`freeze_metric!!`), the linear solver's state kept. A static or
-group-memory tracer gets a fresh `init`, as does a start or direction sharing the point, tangent or work arrays.
+device tracer gets a fresh `init`, as does a start or direction sharing the point, tangent or work arrays.
 Match the previous problem's type and width. For group storage, match its
 system type and width. Use only the returned tracer: on reuse, the old tracer's arrays hold the new trace.
 """
@@ -152,7 +152,7 @@ function reinit!!(
         first_step::Real,
     )::Result{T, StepFailure.Type{E}} where {E <: Real, V <: AbstractVector{E}, P <: CurveProblem, T <: Tracer{E, V, P}}
     (; algorithm, point) = tracer
-    point isa StaticArray && return init(problem, algorithm; first_step)
+    point isa Union{StaticArray, AnyGPUArray} && return init(problem, algorithm; first_step)
     valid_first_step(E(first_step)) || throw(ArgumentError(lazy"first_step must be positive and finite in $E; got $first_step"))
     (; start, direction) = problem
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))

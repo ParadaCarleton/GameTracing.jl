@@ -34,6 +34,9 @@ struct BrittleCircle{E <: Real}
     radius::E
 end
 
+"""A backend with no synchronization method."""
+struct UnsynchronizedBackend <: KernelAbstractions.Backend end
+
 function (circle::BrittleCircle{E})(residual::R, jacobian::J, point::AbstractVector{E})::Tuple{R, J} where {E <: Real, R <: AbstractVector{E}, J <: AbstractMatrix{E}}
     circle.radius > 2 && throw(DomainError(circle.radius, "BrittleCircle past radius 2"))
     return Circle(circle.radius)(residual, jacobian, point)
@@ -1397,6 +1400,11 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test isnothing(PathFollowing.check_batch([circle, circle], static_algorithm(E), E[1 // 10, 1 // 5], bound, 1))
         @test isnothing(PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), JLArray(E[1 // 10]), bound, 1))
         @test_throws "the problems' device" PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), E[1 // 10], bound, 1)
+        problems = [circle]
+        landings = similar(problems, Landing{typeof(circle.start), E})
+        @test_throws "defines no KernelAbstractions.synchronize" PathFollowing.run_landings!(
+            UnsynchronizedBackend(), landings, problems, static_algorithm(E), E[1 // 10], bound, 20, 1,
+        )
         # A work item would read coordinate 3 of a 2-coordinate point and throw a BoundsError.
         @test_throws ArgumentError land_batch([circle], static_algorithm(E), E[1 // 10], Bound(3, E(3) / 4), 20; workgroupsize = 1)
     end

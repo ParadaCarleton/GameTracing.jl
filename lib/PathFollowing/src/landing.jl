@@ -112,6 +112,8 @@ function run_landings!(
         max_steps::Integer,
         workgroupsize::Integer,
     )::Nothing
+    applicable(KernelAbstractions.synchronize, backend) ||
+        throw(ArgumentError(lazy"$backend defines no KernelAbstractions.synchronize"))
     land_kernel!(backend, workgroupsize)(landings, problems, algorithm, first_steps, bound, max_steps; ndrange = length(problems))
     KernelAbstractions.synchronize(backend)
     return nothing

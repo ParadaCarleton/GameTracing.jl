@@ -329,7 +329,7 @@ end
 The indices of `configs` CUDA parity configurations that `arguments` choose: `parity SHARD SHARDS` takes every
 `SHARDS`-th from `SHARD`, so processes split the compiles; `timing` and `solve` take none; no arguments take all.
 """
-function chosen_configs(arguments::Vector{String}, configs::Integer)::StepRange{Int, Int}
+function chosen_configs(arguments::AbstractVector{<:AbstractString}, configs::Integer)::AbstractRange{<:Integer}
     isempty(arguments) && return 1:1:configs
     arguments in (["dense"], ["timing"], ["solve"]) && return 1:1:0
     length(arguments) == 3 && arguments[1] == "parity" ||

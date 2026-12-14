@@ -108,8 +108,8 @@ function run_landings!(
         algorithm::PseudoArclength,
         first_steps::AbstractVector,
         bound::Bound,
-        max_steps::Int,
-        workgroupsize::Int,
+        max_steps::Integer,
+        workgroupsize::Integer,
     )::Nothing
     land_kernel!(backend, workgroupsize)(landings, problems, algorithm, first_steps, bound, max_steps; ndrange = length(problems))
     KernelAbstractions.synchronize(backend)
@@ -127,8 +127,8 @@ function run_landings!(
         algorithm::PseudoArclength,
         first_steps::AbstractVector,
         bound::Bound,
-        max_steps::Int,
-        workgroupsize::Int,
+        max_steps::Integer,
+        workgroupsize::Integer,
     )::Nothing
     indices = eachindex(landings, problems, first_steps)
     last_position = lastindex(indices)
@@ -168,7 +168,10 @@ function check_batch(
     return nothing
 end
 
-@kernel function land_kernel!(landings, @Const(problems), algorithm, @Const(first_steps), bound, max_steps)
+@kernel function land_kernel!(
+        landings::AbstractVector, @Const(problems::AbstractVector), algorithm::PseudoArclength,
+        @Const(first_steps::AbstractVector), bound::Bound, max_steps::Integer,
+    )
     index = @index(Global, Linear)
     landings[index] = landed(problems[index], algorithm, first_steps[index], bound, max_steps)
 end
@@ -179,7 +182,7 @@ function landed(
         algorithm::PseudoArclength,
         first_step::E,
         bound::Bound{E},
-        max_steps::Int,
+        max_steps::Integer,
     )::Landing{V, E} where {E <: Real, V <: SVector{<:Any, E}}
     started = CommonSolve.init(problem, algorithm; first_step)
     # A trace that fails at its start holds no step.

@@ -1343,7 +1343,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         first_steps = fill(E(1) / 10, length(problems))
         landings = similar(problems, Landing{typeof(start), E})
         backend, settings, bound = KernelAbstractions.CPU(), static_algorithm(E), Bound(2, zero(E))
-        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, 1)
+        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, Int32(0), Int32(1))
         PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
         one_per_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, 1)
         one_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
@@ -1470,6 +1470,7 @@ end
 
 @testset "CUDA parity shards split the configurations and refuse a shard past them" begin
     @test chosen_configs(String[], 12) == 1:12 && isempty(chosen_configs(["timing"], 12))
+    @test isempty(chosen_configs(view(["dense"], 1:1), 12))
     @test sort(reduce(vcat, [collect(chosen_configs(["parity", string(shard), "5"], 12)) for shard in 1:5])) == 1:12
     @test_throws "holds no configuration" chosen_configs(["parity", "13", "13"], 12)
     @test_throws "holds no configuration" chosen_configs(["parity", "0", "3"], 12)

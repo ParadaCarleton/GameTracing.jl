@@ -819,8 +819,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
 
     @testset "a trace on a GPU array type stays on it and follows the CPU trace, bounded or not" begin
         # JLArrays refuses scalar indexing as a GPU does, so any element-by-element access throws here.
-        for linear_solver in (LUFactorization(), QRFactorization()), bound in (nothing, Bound(2, E(3) / 4))
-            # LU keeps the factors the orientation sign reads; QR makes the tracer factor `[J; tᵀ]` itself.
+        for linear_solver in (QRFactorization(),), bound in (nothing, Bound(2, E(3) / 4))
+            # QR makes the tracer factor `[J; tᵀ]` itself. JLArrays has no LU; the CUDA tests cover it.
             settings = algorithm(E; linear_solver)
             host = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))
             device = unwrap(init(CurveProblem(Circle(one(E)), JLArray(E[1, 0]), JLArray(E[0, 1])), settings; first_step = E(1) / 10))
@@ -835,7 +835,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             end
             # The bound stops both traces on it, its value exact.
             @test isnothing(bound) || Array(device.point)[2] == host.point[2] == bound.value
-            @test all(iszero, Array(device.linear.oriented)) == (linear_solver isa LUFactorization)
+            @test !all(iszero, Array(device.linear.oriented))
         end
         # Host weights of any vector type reach the device in one copy, never element by element.
         for weights in (E[1, 2], E(1):E(1):E(2), view(E[1, 2, 3], 1:2))
@@ -1100,7 +1100,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     end
 
     @testset "a GroupBarrier throws when it synchronizes outside a kernel" begin
-        @test_throws "@synchronize used outside kernel" PathFollowing.synchronize_lanes(GroupBarrier())
+        @test_throws "Group barrier used outside kernel" PathFollowing.synchronize_lanes(GroupBarrier())
     end
 
     @testset "a CPU-backend kernel of one-lane workgroups traces each start in group memory as a Vector start traces" begin
@@ -1231,7 +1231,10 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         landings = land_batch(problems, settings, first_steps, bound, 40; workgroupsize = 2)
         @test landings isa Vector{eltype(expected)} && isequal(landings, expected)
         device_landings = land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
-        @test device_landings isa JLArray && isequal(collect(device_landings), expected)
+        # JLArrays runs the kernel compiled by PoCL, which rounds apart from the host.
+        results, hosted = landing_result.(collect(device_landings)), landing_result.(expected)
+        @test device_landings isa JLArray && is_error.(results) == is_error.(hosted)
+        @test all(isapprox(landed.point, host.point; atol = 10 * tolerance, nans = true) for (landed, host) in zip(collect(device_landings), expected))
     end
 
     @testset "land_batch aborts loud when a callback throws in a work item past the host's check" begin

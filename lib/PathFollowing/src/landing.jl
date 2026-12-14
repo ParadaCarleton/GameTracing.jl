@@ -61,7 +61,8 @@ Trace each of `problems` from its start to `bound`, one KernelAbstractions work 
 on that device, once the device has finished.
 
 Each start must be static (an `SVector`), with `linear_solver = StaticLU()`, and `algorithm` and the problems isbits.
-`workgroupsize` is the work items per group: the CPU backend runs each group on one thread, so use a small group there.
+`workgroupsize` is the work items per group. On the CPU, Julia's threads land the problems, `workgroupsize` a task, and
+an exception reaches the caller.
 
 An exception in a work item aborts the whole launch, so the host checks the inputs first (`check_batch`). A device
 cannot catch an exception, so a callback that throws in a work item still aborts the batch: `system!!`, `converged`,
@@ -79,10 +80,46 @@ function land_batch(
     budget = checked_limit(:max_steps, max_steps)
     landings = similar(problems, Landing{V, E})
     isempty(problems) && return landings
-    backend = KernelAbstractions.get_backend(problems)
-    land_kernel!(backend, Int(workgroupsize))(landings, problems, algorithm, first_steps, bound, budget; ndrange = length(problems))
-    KernelAbstractions.synchronize(backend)
+    run_landings!(KernelAbstractions.get_backend(problems), landings, problems, algorithm, first_steps, bound, budget, Int(workgroupsize))
     return landings
+end
+
+"""Land each of `problems` into `landings`, in one kernel launch on `backend`."""
+function run_landings!(
+        backend::KernelAbstractions.Backend,
+        landings::AbstractVector,
+        problems::AbstractVector,
+        algorithm::PseudoArclength,
+        first_steps::AbstractVector,
+        bound::Bound,
+        max_steps::Int,
+        workgroupsize::Int,
+    )::Nothing
+    land_kernel!(backend, workgroupsize)(landings, problems, algorithm, first_steps, bound, max_steps; ndrange = length(problems))
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+"""
+Land each of `problems` into `landings` on Julia's threads. KernelAbstractions' CPU backend compiles a kernel as a GPU
+does: it refuses recursion and arrays in arguments, and drops an exception's message.
+"""
+function run_landings!(
+        ::KernelAbstractions.CPU,
+        landings::AbstractVector,
+        problems::AbstractVector,
+        algorithm::PseudoArclength,
+        first_steps::AbstractVector,
+        bound::Bound,
+        max_steps::Int,
+        workgroupsize::Int,
+    )::Nothing
+    Threads.@threads for chunk in collect(Iterators.partition(eachindex(landings, problems, first_steps), workgroupsize))
+        for index in chunk
+            landings[index] = landed(problems[index], algorithm, first_steps[index], bound, max_steps)
+        end
+    end
+    return nothing
 end
 
 """

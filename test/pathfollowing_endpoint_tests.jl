@@ -356,6 +356,22 @@ end
     end
 end
 
+@testset "endpoint_record!! drops the tracer after a restart fails to initialize ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    target = element(2)
+    game = LogitGame(NaNSlopePass(pass, 2 * target), target)
+    broken = LogitGame(NaNSlopePass(pass, zero(element)), target)
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    plan, flat = accepting_plan(settings, game.pass!!, 2), zeros(element, 2)
+    _, _, _, previous = endpoint_record!!(game, flat, plan, nothing)
+    @test previous isa PathFollowing.Tracer
+    _, _, failure, previous = endpoint_record!!(broken, flat, plan, previous)
+    @test failure.stop == EndpointStop.StepFailed(PathFollowing.StepFailure.NotFiniteStart{element}())
+    @test isnothing(previous)
+    point, iterate, record, _ = endpoint_record!!(game, flat, plan, previous)
+    @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
+end
+
 @testset "endpoint_record!! fails as trace_endpoint at the start, at a zero target and past the step budget ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)

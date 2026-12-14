@@ -65,8 +65,7 @@ Each start must be static (an `SVector`), with `linear_solver = StaticLU()`, and
 
 An exception in a work item aborts the whole launch, so the host checks the inputs first (`check_batch`). A device
 cannot catch an exception, so a callback that throws in a work item still aborts the batch: `system!!`, `converged`,
-`distance`, `accept` or a metric. So does a `system!!` that returns other array types at another point. The backend
-must define `KernelAbstractions.synchronize`; JLArrays 0.3 does not.
+`distance`, `accept` or a metric. So does a `system!!` that returns other array types at another point.
 """
 function land_batch(
         problems::AbstractVector{<:CurveProblem{<:Any, V}},
@@ -109,8 +108,6 @@ function check_batch(
     # One reduction on the device.
     mapreduce(valid_first_step, &, first_steps; init = true) || throw(ArgumentError("every first step must be positive and finite"))
     CommonSolve.init(element(problems, 1), algorithm; first_step = element(first_steps, 1))
-    # Checked before the launch, so a backend without it fails before the work.
-    applicable(KernelAbstractions.synchronize, backend) || throw(ArgumentError(lazy"$backend defines no KernelAbstractions.synchronize"))
     return nothing
 end
 

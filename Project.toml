@@ -26,7 +26,6 @@ PathFollowing = {url = "https://github.com/ParadaCarleton/GameTracing.jl", subdi
 CondaPkg = "992eb4ea-22a4-4c89-a5bb-47a3300528ab"
 Corset = "09bf9df1-bea6-4267-acd1-e930da7492cc"
 ErrorTypes = "7f495686-c6d2-4c77-9e8e-e4c865675f9d"
-JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 LogitNash = "56ed5f9e-c32e-46b8-b489-5928d745fddb"
 Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 Moshi = "2e0e35c7-a2e4-4343-998d-7ef72827ed2d"
@@ -38,7 +37,7 @@ Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["CondaPkg", "Corset", "ErrorTypes", "JLArrays", "LogitNash", "Mooncake", "Moshi", "ParallelTestRunner", "Printf", "PythonCall", "Random", "Statistics", "Test"]
+test = ["CondaPkg", "Corset", "ErrorTypes", "LogitNash", "Mooncake", "Moshi", "ParallelTestRunner", "Printf", "PythonCall", "Random", "Statistics", "Test"]
 
 [compat]
 BifurcationKit = "0.8.8"
@@ -47,7 +46,6 @@ CondaPkg = "0.2.38"
 Corset = "0.1"
 ErrorTypes = "0.5.2"
 ErrorfreeArithmetic = "0.5.2"
-JLArrays = "0.5"
 KernelAbstractions = "0.10"
 LinearAlgebra = "1"
 LinearSolve = "4, 5"

@@ -14,6 +14,8 @@ Supposition = "5a0628fe-1738-4658-9b6d-0b7605a9755b"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
+# LinearSolve 5.19.1 refuses JLArrays 0.5, the one release for KernelAbstractions 0.10. The fork allows it.
+LinearSolve = {rev = "d1c11538f231c5e0fc24d36d546e5e0fb66a3e1e", url = "https://github.com/ParadaCarleton/LinearSolve.jl"}
 PathFollowing = {path = ".."}
 
 [compat]
@@ -22,7 +24,7 @@ CommonSolve = "0.2.4"
 ErrorTypes = "0.5.2"
 GPUArraysCore = "0.2"
 JLArrays = "0.5"
-KernelAbstractions = "0.9"
+KernelAbstractions = "0.10"
 LinearAlgebra = "1"
 LinearSolve = "4, 5"
 Moshi = "0.3.13"

@@ -4,7 +4,7 @@ using Accessors: @reset
 using CommonSolve: init
 using ErrorTypes: is_error, unwrap, unwrap_error
 using GPUArraysCore: allowscalar
-using JLArrays: JLArray, JLBackend
+using JLArrays: JLArray
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
 using LinearAlgebra: LinearAlgebra, det
 using LinearSolve: LUFactorization, QRFactorization
@@ -1230,11 +1230,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap_error(landing_result(expected[5])) == unwrap_error(init(problems[5], settings; first_step = first_steps[5]))
         landings = land_batch(problems, settings, first_steps, bound, 40; workgroupsize = 2)
         @test landings isa Vector{eltype(expected)} && isequal(landings, expected)
-        # JLArrays 0.3 defines no `synchronize`, so land_batch refuses it; its kernel launch returns once it has finished.
-        @test_throws "defines no KernelAbstractions.synchronize" land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
-        device_landings = similar(JLArray(problems), eltype(expected))
-        PathFollowing.land_kernel!(JLBackend(), 2)(device_landings, JLArray(problems), settings, JLArray(first_steps), bound, 40; ndrange = length(problems))
-        @test isequal(collect(device_landings), expected)
+        device_landings = land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
+        @test device_landings isa JLArray && isequal(collect(device_landings), expected)
     end
 
     @testset "land_batch aborts loud when a callback throws in a work item past the host's check" begin
@@ -1273,7 +1270,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             @test_throws ArgumentError land_batch(storage(typeof(circle)[]), static_algorithm(E), storage(E[]), bound, -1; workgroupsize = 1)
         end
         @test isnothing(PathFollowing.check_batch([circle, circle], static_algorithm(E), E[1 // 10, 1 // 5], bound, 1))
-        @test_throws "defines no KernelAbstractions.synchronize" PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), JLArray(E[1 // 10]), bound, 1)
+        @test isnothing(PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), JLArray(E[1 // 10]), bound, 1))
         @test_throws "the problems' device" PathFollowing.check_batch(JLArray([circle]), static_algorithm(E), E[1 // 10], bound, 1)
         # A work item would read coordinate 3 of a 2-coordinate point and throw a BoundsError.
         @test_throws ArgumentError land_batch([circle], static_algorithm(E), E[1 // 10], Bound(3, E(3) / 4), 20; workgroupsize = 1)

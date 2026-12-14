@@ -1,6 +1,5 @@
 using CommonSolve: init
 using ErrorTypes: Result, is_error, unwrap, unwrap_error
-using JLArrays: JLArray, JLBackend
 using KernelAbstractions: CPU
 using PathFollowing: PathFollowing
 using Random: AbstractRNG
@@ -86,21 +85,6 @@ end
             sequential = only(unwrap(logit_solve_lambda(NormalFormGains(payoff), lam; settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET))))
             @test largest_strategy_gap(unwrap(result).profile, sequential.profile) <= 256 * eps(element)
         end
-    end
-end
-
-@testset "a land_kernel! launch on JLArrays lands as land_batch on Vector storage does ($element)" for element in (Float32, widen(Float32))
-    rng = fresh_rng()
-    settings = batch_settings(element)
-    for counts in BATCH_SHAPES
-        inputs = GameTracing.batch_inputs(static_game.(drawn_payoffs(rng, element, counts, 5)), element(4), settings)
-        host = PathFollowing.land_batch(inputs.problems, inputs.algorithm, inputs.first_steps, inputs.bound, settings.max_steps; workgroupsize = 2)
-        problems = JLArray(inputs.problems)
-        device = similar(problems, eltype(host))
-        launch = PathFollowing.land_kernel!(JLBackend(), 2)
-        launch(device, problems, inputs.algorithm, JLArray(inputs.first_steps), inputs.bound, settings.max_steps; ndrange = length(problems))
-        @test isequal(Array(device), host)
-        @test all(landing -> !is_error(PathFollowing.landing_result(landing)), host)
     end
 end
 

@@ -332,6 +332,69 @@ end
     end
 end
 
+@testset "endpoint_record!! on the last trace's tracer traces as a new tracer does, and allocates less ($element)" for element in (Float32, widen(Float32))
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    passes = [random_linear_pass(Xoshiro(seed), 6, element) for seed in 21:26]
+    plan, flat, tracer = accepting_plan(settings, first(passes), 6), zeros(element, 6), nothing
+    for pass in passes
+        game = LogitGame(pass, element(4))
+        (; point, iterate, record, tracer) = endpoint_record!!(game, flat, plan, tracer)
+        reused, fresh = traced_result(record, collect(point), collect(iterate), (;)), recorded_result(game, flat, plan)
+        @test is_error(reused) == is_error(fresh)
+        is_error(fresh) && continue
+        @test unwrap(reused).steps == unwrap(fresh).steps
+        @test isapprox(unwrap(reused).logits, unwrap(fresh).logits; rtol = sqrt(eps(element)))
+    end
+    game = LogitGame(last(passes), element(4))
+    pass_work = GameTracing.pass_workspace(game.pass!!, flat)
+    problem = GameTracing.path_problem(game.pass!!, flat, GameTracing.trace_start(game, flat, pass_work), pass_work)
+    GameTracing.plan_init(problem, plan)
+    fresh_run = endpoint_record!!(game, flat, plan, nothing)
+    reused_run = endpoint_record!!(game, flat, plan, tracer)
+    @test reused_run.point === tracer.point
+    @test reused_run.record.steps > 0 && reused_run.record.steps == fresh_run.record.steps
+    @test reused_run.record.corrections == fresh_run.record.corrections
+    setup = @allocated GameTracing.plan_init(problem, plan)
+    reused = @allocated endpoint_record!!(game, flat, plan, tracer)
+    fresh = @allocated endpoint_record!!(game, flat, plan, nothing)
+    # The steps allocate alike in both traces, so the reused tracer saves most of its setup bytes.
+    # The share varies with dependency versions: 72% at the oldest compatible versions, more at the newest.
+    @test setup > 0
+    @test fresh - reused > setup / 2
+    other = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1) / 8), first(passes), 6)
+    @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
+end
+
+@testset "endpoint_record!! with a previous tracer uses the new flat's group memory ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    game = LogitGame(pass, element(2))
+    plan = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU()), pass, 2)
+    previous = nothing
+    for _ in 1:2
+        flat = group_flat(element, 2, 2048)
+        (; point, iterate, record, tracer) = endpoint_record!!(game, flat, plan, previous)
+        previous = tracer
+        @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
+        @test last(point) == game.target_precision
+    end
+end
+
+@testset "endpoint_record!! drops the tracer after a restart fails to initialize ($element)" for element in (Float32, widen(Float32))
+    pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
+    target = element(2)
+    game = LogitGame(NaNSlopePass(pass, 2 * target), target)
+    broken = LogitGame(NaNSlopePass(pass, zero(element)), target)
+    settings = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
+    plan, flat = accepting_plan(settings, game.pass!!, 2), zeros(element, 2)
+    previous = endpoint_record!!(game, flat, plan, nothing).tracer
+    @test previous isa PathFollowing.Tracer
+    failed = endpoint_record!!(broken, flat, plan, previous)
+    @test failed.record.stop == EndpointStop.StepFailed(PathFollowing.StepFailure.NotFiniteStart{element}())
+    @test isnothing(failed.tracer)
+    (; point, iterate, record) = endpoint_record!!(game, flat, plan, failed.tracer)
+    @test !is_error(traced_result(record, collect(point), collect(iterate), (;)))
+end
+
 @testset "endpoint_record!! fails as trace_endpoint at the start, at a zero target and past the step budget ($element)" for element in (Float32, widen(Float32))
     linear = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     plain = PathFollowingSettings{element}(; max_steps = STEP_BUDGET)
@@ -353,10 +416,15 @@ end
     end
     # A zero target lands at the flat start, with no step.
     for flat in (zeros(element, 2), group_flat(element, 2, 2048))
-        point, iterate, record = endpoint_record!!(LogitGame(linear, zero(element)), flat, accepting_plan(grouped, linear, 2))
+        game = LogitGame(linear, zero(element))
+        plan = accepting_plan(grouped, linear, 2)
+        point, iterate, record = endpoint_record!!(game, flat, plan)
         @test (record.stop, record.steps, record.corrections) == (EndpointStop.Landed(zero(element)), 0, 0)
         landed = unwrap(traced_result(record, collect(point), collect(iterate), (;)))
         @test (landed.logits, landed.steps, landed.logit_accuracy) == (zeros(element, 2), 0, 0)
+        started = endpoint_record!!(game, flat, plan, nothing)
+        @test started.record == record && isnothing(started.tracer)
+        @test collect(started.point) == collect(point) && collect(started.iterate) == collect(iterate)
     end
 end
 

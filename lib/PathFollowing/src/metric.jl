@@ -61,6 +61,18 @@ function freeze_metric!!(frozen::F, ::AbstractVector)::F where {F <: FixedWeight
     return frozen
 end
 
+"""Freeze the metric at a new trace's start while reusing its existing storage."""
+function restart_metric!!(frozen::F, ::Metric, point::AbstractVector)::F where {F}
+    return freeze_metric!!(frozen, point)
+end
+
+"""Refresh the trace's snapshot of fixed weights from its configuration."""
+function restart_metric!!(frozen::F, metric::FixedWeights, point::AbstractVector)::F where {F <: FixedWeights}
+    matching_weights(metric, point)
+    copyto!(frozen.weights, metric.weights)
+    return frozen
+end
+
 function metric_inner(frozen::FixedWeights, left::AbstractVector{E}, right::AbstractVector{E})::E where {E <: Real}
     return elementwise_sum(E, *, frozen.weights, left, right)
 end

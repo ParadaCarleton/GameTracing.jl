@@ -394,10 +394,15 @@ end
     end
     # A zero target lands at the flat start, with no step.
     for flat in (zeros(element, 2), group_flat(element, 2, 2048))
-        point, iterate, record = endpoint_record!!(LogitGame(linear, zero(element)), flat, accepting_plan(grouped, linear, 2))
+        game = LogitGame(linear, zero(element))
+        plan = accepting_plan(grouped, linear, 2)
+        point, iterate, record = endpoint_record!!(game, flat, plan)
         @test (record.stop, record.steps, record.corrections) == (EndpointStop.Landed(zero(element)), 0, 0)
         landed = unwrap(traced_result(record, collect(point), collect(iterate), (;)))
         @test (landed.logits, landed.steps, landed.logit_accuracy) == (zeros(element, 2), 0, 0)
+        started = endpoint_record!!(game, flat, plan, nothing)
+        @test started.record == record && isnothing(started.tracer)
+        @test collect(started.point) == collect(point) && collect(started.iterate) == collect(iterate)
     end
 end
 

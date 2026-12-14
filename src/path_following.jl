@@ -718,19 +718,8 @@ function endpoint_record!!(
         flat::AbstractVector{E},
         plan::EndpointPlan{<:Any, <:Any, E},
     )::Tuple{AbstractVector{E}, AbstractVector{E}, EndpointRecord{E}} where {E <: Real}
-    # Constant message: a GPU cannot build an interpolated one.
-    plan_serves(plan, game.pass!!, flat) || throw(ArgumentError("the plan serves games of other logit ranges or width"))
-    pass_work = pass_workspace(game.pass!!, flat)
-    start = trace_start(game, flat, pass_work)
-    all(isfinite, start) || return start, start, EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E))
-    target = E(game.target_precision)
-    iszero(target) && return start, start, EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E))
-    started = plan_init(path_problem(game.pass!!, flat, start, pass_work), plan)
-    is_error(started) && return start, start, EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E))
-    memory = PathFollowing.group_memory(flat)
-    tracer, record = landed_record!!(memory, unwrap(started), target, plan, AcceptAll(), QuietSteps())
-    viewed = Base.Fix1(PathFollowing.stored_view, memory)
-    return viewed(tracer.point), viewed(tracer.work.iterate), record
+    (; point, iterate, record) = endpoint_record!!(game, flat, plan, nothing)
+    return point, iterate, record
 end
 
 """
@@ -748,6 +737,7 @@ function endpoint_record!!(
         plan::EndpointPlan{<:Any, <:Any, E},
         previous::Union{Nothing, PathFollowing.Tracer{E}},
     )::NamedTuple where {E <: Real}
+    # Constant message: a GPU cannot build an interpolated one.
     plan_serves(plan, game.pass!!, flat) || throw(ArgumentError("the plan serves games of other logit ranges or width"))
     isnothing(previous) || previous.algorithm === plan.algorithm ||
         throw(ArgumentError("the tracer comes from another plan's algorithm"))
@@ -756,7 +746,7 @@ function endpoint_record!!(
     all(isfinite, start) || return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.NotFiniteGaps{E}(), 0, 0, zero(E)), tracer = previous)
     target = E(game.target_precision)
     iszero(target) && return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.Landed(zero(E)), 0, 0, zero(E)), tracer = previous)
-    return reused_record!!(game, path_problem(game.pass!!, flat, start, pass_work), plan, target, start, previous)
+    return reused_record!!(path_problem(game.pass!!, flat, start, pass_work), plan, target, previous)
 end
 
 """
@@ -764,13 +754,12 @@ end
 function barrier on the tracer's type.
 """
 function reused_record!!(
-        game::LogitGame,
         problem::PathFollowing.CurveProblem,
         plan::EndpointPlan{<:Any, <:Any, E},
         target::E,
-        start::AbstractVector{E},
         previous::Union{Nothing, PathFollowing.Tracer{E}},
     )::NamedTuple where {E <: Real}
+    (; start) = problem
     started = if isnothing(previous) || !(problem isa typeof(previous.problem))
         plan_init(problem, plan)
     else

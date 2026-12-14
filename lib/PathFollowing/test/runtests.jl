@@ -349,6 +349,18 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test unwrap(reinit!!(static_tracer, static; first_step = step)).point == unwrap(init(static, static_settings; first_step = step)).point
     end
 
+    @testset "reinit!! preserves a start and direction borrowed from the old trace" begin
+        settings, first_step = algorithm(E), E(1) / 10
+        problem = CurveProblem(Circle(E(2)), E[2, 0], E[0, 1])
+        old = unwrap(init(problem, settings; first_step))
+        old, _ = accepted(old)
+        borrowed = CurveProblem(problem.system!!, old.point, old.tangent)
+        expected = unwrap(init(borrowed, settings; first_step))
+        restarted = unwrap(reinit!!(old, borrowed; first_step))
+        @test restarted.point == expected.point && restarted.tangent ≈ expected.tangent
+        @test old.point == expected.point && old.tangent ≈ expected.tangent
+    end
+
     @testset "reinit!! starts a fresh group trace in the new problem's memory" begin
         old_memory, new_memory = host_memory(E), host_memory(E)
         group_settings = algorithm(E; linear_solver = GroupLU())

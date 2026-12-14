@@ -142,7 +142,8 @@ end
 
 `init` of `problem` under `tracer`'s algorithm, on `tracer`'s arrays when they are mutable and in host memory: the work
 arrays zeroed, the metrics frozen again at the start (`freeze_metric!!`), the linear solver's state kept. A static or
-group-memory tracer gets a fresh `init`. Match the previous problem's type and width. For group storage, match its
+group-memory tracer gets a fresh `init`, as does a start or direction sharing the point, tangent or work arrays.
+Match the previous problem's type and width. For group storage, match its
 system type and width. Use only the returned tracer: on reuse, the old tracer's arrays hold the new trace.
 """
 function reinit!!(
@@ -157,6 +158,9 @@ function reinit!!(
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
     length(start) == length(point) ||
         throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
+    for array in (point, tracer.tangent, values(getfields(tracer.work))...)
+        (Base.mightalias(start, array) || Base.mightalias(direction, array)) && return init(problem, algorithm; first_step)
+    end
     foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
     fresh = Tracer(
         problem, algorithm, copyto!(point, start), fill!(tracer.tangent, zero(E)), min(E(first_step), algorithm.step_control.max_step),

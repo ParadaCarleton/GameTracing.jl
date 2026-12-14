@@ -365,6 +365,35 @@ end
     @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
 end
 
+"""
+`landing_stop!!` from the start of `tracer`'s problem to `precision` under `plan`, on `tracer`'s arrays
+(`PathFollowing.reinit!!`): `(; steps, landed, bytes)`, the bytes of a second landing after the first compiles it.
+"""
+function restarted_landing(tracer::PathFollowing.Tracer{E}, plan::EndpointPlan, precision::E)::NamedTuple where {E <: Real}
+    (; problem) = tracer
+    first_step = GameTracing.opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
+    restart()::PathFollowing.Tracer{E} = unwrap(PathFollowing.reinit!!(tracer, problem; first_step))
+    land(restarted::PathFollowing.Tracer{E})::Tuple =
+        GameTracing.landing_stop!!(nothing, restarted, precision, plan.max_steps, GameTracing.AcceptAll(), GameTracing.QuietSteps())
+    landed_tracer, _, landed = land(restart())
+    restarted = restart()
+    return (; steps = landed_tracer.steps, landed = !is_error(landed), bytes = @allocated land(restarted))
+end
+
+# This pins the code alone. Julia 1.13's JIT link race also boxed each step's tracer, bound and result (2,640 bytes),
+# but only after a first call on many threads.
+@testset "a warm landing on a restarted host tracer allocates nothing, whatever its step count ($element)" for element in (Float32, widen(Float32))
+    rng = Xoshiro(7)
+    gains = NormalFormGains(ntuple(_ -> element.(3 .* randn(rng, 3, 3)), 2))
+    width = logit_count(gains)
+    plan, flat = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET), gains, width), zeros(element, width)
+    tracer = endpoint_record!!(LogitGame(gains, element(16)), flat, plan, nothing).tracer
+    short, long = (restarted_landing(tracer, plan, element(precision)) for precision in (1, 16))
+    @test short.landed && long.landed
+    @test 0 < short.steps < long.steps
+    @test short.bytes == 0 && long.bytes == 0
+end
+
 @testset "endpoint_record!! with a previous tracer uses the new flat's group memory ($element)" for element in (Float32, widen(Float32))
     pass = LinearGainPass(element[0 1; 1 0], element[1 // 2, -1 // 4])
     game = LogitGame(pass, element(2))

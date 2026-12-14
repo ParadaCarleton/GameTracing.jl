@@ -341,6 +341,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         reinit!!(warm, next; first_step = step)
         @test (@allocated reinit!!(warm, next; first_step = step)) < (@allocated init(next, settings; first_step = step)) / 2
         @test_throws DimensionMismatch reinit!!(stepped(1), CurveProblem(Circle(E(2)), E[2, 0, 0], E[0, 1, 0]); first_step = step)
+        @test_throws "start and direction differ in length" reinit!!(stepped(1), CurveProblem(Circle(E(2)), E[2, 0], E[1]); first_step = step)
         @test_throws ArgumentError reinit!!(stepped(1), next; first_step = zero(E))
         # A static tracer has no heap arrays to keep: it gets init's tracer.
         static_settings = static_algorithm(E)
@@ -363,12 +364,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
 
     @testset "reinit!! refreshes fixed weights from the trace configuration" begin
         weights = ones(E, 2)
-        settings, first_step = algorithm(E; metric = FixedWeights(weights)), E(1) / 10
+        turn_metric = CountingMetric(Ref(0))
+        settings, first_step = algorithm(E; metric = FixedWeights(weights), turn_metric), E(1) / 10
         problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
         old = unwrap(init(problem, settings; first_step))
         weights[2] = E(4)
         fresh = unwrap(init(problem, settings; first_step))
         restarted = unwrap(reinit!!(old, problem; first_step))
+        @test turn_metric.freezes[] == 3
         @test restarted.metric.weights === old.metric.weights
         @test restarted.tangent ≈ fresh.tangent
     end
@@ -398,6 +401,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         restarted = unwrap(reinit!!(old_tracer, problem; first_step))
         @test collect(group_view(new_memory, restarted).point) == E[0, 2]
         @test collect(group_view(old_memory, old_tracer).point) == E[2, 0]
+        wrong_width = CurveProblem(Circle(E(2)), group_vector(new_memory, E[0, 2, 0]), group_vector(new_memory, E[-1, 0, 0]))
+        @test_throws "differ in width" reinit!!(old_tracer, wrong_width; first_step)
     end
 
     @testset "reinit!! starts a fresh tracer for GPU array storage" begin

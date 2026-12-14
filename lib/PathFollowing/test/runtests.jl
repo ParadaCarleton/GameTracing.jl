@@ -29,12 +29,6 @@ function warm_bytes(tracer::T, bound::Union{Nothing, Bound})::Tuple{T, Int} wher
     return warm_bytes(nothing, tracer, bound)
 end
 
-"""`tracer` advanced by one step toward `bound` (`step!!`), and its `AcceptedStep`; a failed step throws."""
-function accepted(tracer::T, bound::Union{Nothing, Bound} = nothing)::Tuple{T, AcceptedStep} where {T <: Tracer}
-    tracer, outcome = step!!(tracer, bound)
-    return tracer, unwrap(outcome)
-end
-
 """A `Circle` whose `system!!` throws a `DomainError` past radius 2."""
 struct BrittleCircle{E <: Real}
     radius::E
@@ -817,26 +811,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         end
     end
 
-    @testset "a trace on a GPU array type stays on it and follows the CPU trace, bounded or not" begin
-        # JLArrays refuses scalar indexing as a GPU does, so any element-by-element access throws here.
-        for linear_solver in (QRFactorization(),), bound in (nothing, Bound(2, E(3) / 4))
-            # QR makes the tracer factor `[J; tᵀ]` itself. JLArrays has no LU; the CUDA tests cover it.
-            settings = algorithm(E; linear_solver)
-            host = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings; first_step = E(1) / 10))
-            device = unwrap(init(CurveProblem(Circle(one(E)), JLArray(E[1, 0]), JLArray(E[0, 1])), settings; first_step = E(1) / 10))
-            @test all(array -> array isa JLArray, (device.point, device.work.jacobian, device.work.bordered, device.linear.oriented, device.metric.weights))
-            # The bound at y = 3/4 lies 0.85 of arc away, 9 steps of 0.1: the cap only stops a trace that never lands.
-            limit = isnothing(bound) ? 8 : 20
-            while device.steps < limit && (isnothing(bound) || host.point[bound.coordinate] != bound.value)
-                host, _ = accepted(host, bound)
-                device, _ = accepted(device, bound)
-                @test Array(device.point) ≈ host.point rtol = 10 * tolerance
-                @test device.orientation == host.orientation == 1
-            end
-            # The bound stops both traces on it, its value exact.
-            @test isnothing(bound) || Array(device.point)[2] == host.point[2] == bound.value
-            @test !all(iszero, Array(device.linear.oriented))
-        end
+    @testset "host weights of any vector type freeze onto a GPU array type" begin
         # Host weights of any vector type reach the device in one copy, never element by element.
         for weights in (E[1, 2], E(1):E(1):E(2), view(E[1, 2, 3], 1:2))
             frozen = frozen_metric(FixedWeights(weights), JLArray(E[1, 0]))

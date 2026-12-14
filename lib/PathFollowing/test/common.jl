@@ -337,3 +337,9 @@ function chosen_configs(arguments::Vector{String}, configs::Integer)::StepRange{
     1 <= shard <= min(shards, configs) || error(lazy"shard $shard lies outside 1:$(min(shards, configs)), so it holds no configuration")
     return shard:shards:configs
 end
+
+"""`tracer` advanced by one step toward `bound` (`step!!`), and its `AcceptedStep`; a failed step throws."""
+function accepted(tracer::T, bound::Union{Nothing, PathFollowing.Bound} = nothing)::Tuple{T, PathFollowing.AcceptedStep} where {T <: PathFollowing.Tracer}
+    tracer, outcome = PathFollowing.step!!(tracer, bound)
+    return tracer, unwrap(outcome)
+end

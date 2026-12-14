@@ -137,6 +137,59 @@ function CommonSolve.init(
     return started(memory, tracer)
 end
 
+"""
+    reinit!!(tracer, problem; first_step)
+
+`init` of `problem` under `tracer`'s algorithm, on `tracer`'s arrays when they are mutable and in host memory: the work
+arrays zeroed, the metrics frozen again at the start (`freeze_metric!!`), the linear solver's state kept. A static or
+device tracer gets a fresh `init`, as does a start or direction sharing the point, tangent or work arrays.
+Match the previous problem's type and width. For group storage, match its
+system type and width. Use only the returned tracer: on reuse, the old tracer's arrays hold the new trace.
+"""
+function reinit!!(
+        tracer::T,
+        problem::P;
+        first_step::Real,
+    )::Result{T, StepFailure.Type{E}} where {E <: Real, V <: AbstractVector{E}, P <: CurveProblem, T <: Tracer{E, V, P}}
+    (; algorithm, point) = tracer
+    point isa Union{StaticArray, AnyGPUArray} && return CommonSolve.init(problem, algorithm; first_step)
+    valid_first_step(E(first_step)) || throw(ArgumentError(lazy"first_step must be positive and finite in $E; got $first_step"))
+    (; start, direction) = problem
+    length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
+    length(start) == length(point) ||
+        throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
+    # `ntuple` over `Val` gives each alias check a constant index and a concrete array type.
+    arrays = (; point, tracer.tangent, getfields(tracer.work)...)
+    borrowed = ntuple(Base.Fix1(borrowed_at, (; start, direction, arrays)), Val(length(arrays)))
+    any(borrowed) && return CommonSolve.init(problem, algorithm; first_step)
+    foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
+    reset_linear_guess!(tracer.linear)
+    fresh = Tracer(
+        problem, algorithm, copyto!(point, start), fill!(tracer.tangent, zero(E)), min(E(first_step), algorithm.step_control.max_step),
+        0, Int8(0), zero(E), restart_metric!!(tracer.metric, algorithm.metric, start), restart_metric!!(tracer.turn_metric, algorithm.turn_metric, start), tracer.work,
+        tracer.linear, tracer.memory_tag,
+    )
+    return started(nothing, fresh)
+end
+
+"""Whether the restart's start or direction shares the storage of the selected array."""
+@inline function borrowed_at(inputs::NamedTuple, index::Integer)::Bool
+    (; start, direction, arrays) = inputs
+    array = getproperty(arrays, keys(arrays)[index])
+    return Base.mightalias(start, array) || Base.mightalias(direction, array)
+end
+
+"""Start a fresh group trace in the new problem's memory. Its width must match the previous trace's."""
+function reinit!!(
+        tracer::Tracer{E, GroupHandle{E, 1}, <:CurveProblem{S}},
+        problem::CurveProblem{S, <:GroupVector{E}};
+        first_step::Real,
+    )::Result{<:Tracer{E}, StepFailure.Type{E}} where {E <: Real, S}
+    length(problem.start) == only(tracer.point.dims) ||
+        throw(DimensionMismatch("the group tracer and new start differ in width"))
+    return CommonSolve.init(problem, tracer.algorithm; first_step)
+end
+
 """Throw unless `memory` is the memory that `tracer` started in, by its tag (`memory_tag`)."""
 function check_memory(memory::TraceMemory, tracer::Tracer)::Nothing
     memory_tag(memory) == tracer.memory_tag || throw(ArgumentError("a trace steps only in the group memory it started in"))

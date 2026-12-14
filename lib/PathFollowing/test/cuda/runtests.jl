@@ -199,8 +199,8 @@ for E in (Float32, Float64)
             # The bound at y = 3/4 lies 0.85 of arc away, 9 steps of 0.1: the cap only stops a trace that never lands.
             limit = isnothing(bound) ? 8 : 20
             while device.steps < limit && (isnothing(bound) || host.point[bound.coordinate] != bound.value)
-                host, _ = accepted(host, bound)
-                device, _ = accepted(device, bound)
+                host = accepted(host, bound).tracer
+                device = accepted(device, bound).tracer
                 @test Array(device.point) ≈ host.point rtol = 10 * tolerance
                 @test device.orientation == host.orientation == 1
             end

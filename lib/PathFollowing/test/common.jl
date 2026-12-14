@@ -340,8 +340,14 @@ function chosen_configs(arguments::AbstractVector{<:AbstractString}, configs::In
     return shard:shards:configs
 end
 
-"""`tracer` advanced by one step toward `bound` (`step!!`), and its `AcceptedStep`; a failed step throws."""
-function accepted(tracer::T, bound::Union{Nothing, PathFollowing.Bound} = nothing)::Tuple{T, PathFollowing.AcceptedStep} where {T <: PathFollowing.Tracer}
+"""
+Advance `tracer` by one step toward `bound`.
+Return the new tracer and its accepted step.
+Throw if the step fails.
+"""
+function accepted(
+        tracer::T, bound::Union{Nothing, PathFollowing.Bound{E}} = nothing,
+    )::NamedTuple{(:tracer, :step), Tuple{T, PathFollowing.AcceptedStep{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
     tracer, outcome = PathFollowing.step!!(tracer, bound)
-    return tracer, unwrap(outcome)
+    return (; tracer, step = unwrap(outcome))
 end

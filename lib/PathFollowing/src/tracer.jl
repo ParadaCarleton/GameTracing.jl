@@ -158,8 +158,7 @@ function reinit!!(
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
     length(start) == length(point) ||
         throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
-    # `ntuple` over `Val` writes one call per array. A `for` loop or `any` over this mixed tuple of 15 vectors and
-    # matrices recurses and boxes the tuple's rest at each element.
+    # `ntuple` over `Val` gives each alias check a constant index and a concrete array type.
     arrays = (; point, tracer.tangent, getfields(tracer.work)...)
     borrowed = ntuple(Base.Fix1(borrowed_at, (; start, direction, arrays)), Val(length(arrays)))
     any(borrowed) && return CommonSolve.init(problem, algorithm; first_step)

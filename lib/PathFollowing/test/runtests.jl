@@ -405,16 +405,6 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test_throws "differ in width" reinit!!(old_tracer, wrong_width; first_step)
     end
 
-    @testset "reinit!! starts a fresh tracer for GPU array storage" begin
-        settings, first_step = algorithm(E), E(1) / 10
-        old_problem = CurveProblem(Circle(E(2)), JLArray(E[2, 0]), JLArray(E[0, 1]))
-        problem = CurveProblem(Circle(E(2)), JLArray(E[0, 2]), JLArray(E[-1, 0]))
-        old = unwrap(init(old_problem, settings; first_step))
-        restarted = unwrap(reinit!!(old, problem; first_step))
-        @test Array(restarted.point) == E[0, 2]
-        @test Array(old.point) == E[2, 0]
-    end
-
     @testset "a point metric freezes at the start and at every accepted point, and the step uses it" begin
         metric = CountingMetric(Ref(0))
         settings = algorithm(E; metric, turn_metric = FixedWeights(ones(E, 2)))

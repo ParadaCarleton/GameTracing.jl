@@ -209,6 +209,16 @@ for E in (Float32, Float64)
             @test all(iszero, Array(device.linear.oriented)) == (linear_solver isa LUFactorization)
         end
     end
+
+    @testset "CUDA $E: reinit!! starts a fresh tracer for GPU array storage" begin
+        settings, first_step = algorithm(E), E(1) / 10
+        old_problem = CurveProblem(Circle(E(2)), CuArray(E[2, 0]), CuArray(E[0, 1]))
+        problem = CurveProblem(Circle(E(2)), CuArray(E[0, 2]), CuArray(E[-1, 0]))
+        old = unwrap(init(old_problem, settings; first_step))
+        restarted = unwrap(reinit!!(old, problem; first_step))
+        @test Array(restarted.point) == E[0, 2]
+        @test Array(old.point) == E[2, 0]
+    end
 end
 
 # Float32 only: both GPUs run Float64 at 1/64 rate.

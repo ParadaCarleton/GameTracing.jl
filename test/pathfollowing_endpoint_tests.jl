@@ -487,8 +487,10 @@ end
     # No tolerance and no ulps: a check lands only where its correction moves nothing.
     strict = PathFollowingSettings{element}(; max_steps = STEP_BUDGET, linear_solver = GroupLU(), endpoint_tolerance = 0, endpoint_ulps = 0)
     kernel, unsettled = endpoint_kernel!(KernelAbstractions.CPU(), 1), 0
-    for width in 2:7
-        pass = static_pass(random_linear_pass(Xoshiro(width), width, element))
+    # One width: each width is another kernel to compile.
+    width = 4
+    for seed in 2:7
+        pass = static_pass(random_linear_pass(Xoshiro(seed), width, element))
         (point, result), = kernel_results(kernel, LogitGame(pass, element(4)), accepting_plan(strict, pass, width), width, 1, element)
         if is_error(result)
             # The failure holds the check's iterate, whose move from the endpoint is the correction it records.

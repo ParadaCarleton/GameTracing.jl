@@ -331,8 +331,9 @@ The indices of `configs` CUDA parity configurations that `arguments` choose: `pa
 """
 function chosen_configs(arguments::Vector{String}, configs::Integer)::StepRange{Int, Int}
     isempty(arguments) && return 1:1:configs
-    arguments in (["timing"], ["solve"]) && return 1:1:0
-    length(arguments) == 3 && arguments[1] == "parity" || error(lazy"run `parity SHARD SHARDS`, `timing`, `solve` or no part; got $arguments")
+    arguments in (["dense"], ["timing"], ["solve"]) && return 1:1:0
+    length(arguments) == 3 && arguments[1] == "parity" ||
+        error(lazy"run `parity SHARD SHARDS`, `dense`, `timing`, `solve` or no part; got $arguments")
     shard, shards = parse(Int, arguments[2]), parse(Int, arguments[3])
     1 <= shard <= min(shards, configs) || error(lazy"shard $shard lies outside 1:$(min(shards, configs)), so it holds no configuration")
     return shard:shards:configs

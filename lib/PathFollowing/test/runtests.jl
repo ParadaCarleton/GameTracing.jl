@@ -910,6 +910,15 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         end
     end
 
+    @testset "the CUDA script's arguments choose parity configurations, and its other parts choose none" begin
+        @test chosen_configs(String[], 5) == 1:5
+        @test chosen_configs(["parity", "2", "2"], 5) == [2, 4]
+        for part in ("dense", "timing", "solve")
+            @test isempty(chosen_configs([part], 5))
+        end
+        @test_throws "run `parity SHARD SHARDS`" chosen_configs(["sparse"], 5)
+    end
+
     @testset "set_element!! writes a GPU array in place" begin
         array = JLArray(E[1, 2])
         @test PathFollowing.set_element!!(array, 2, E(5)) === array && Array(array) == E[1, 5]

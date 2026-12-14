@@ -13,7 +13,7 @@ function land!!(
         bound::Bound{E},
         max_steps::Integer,
     )::Tuple{T, Result{viewed_type(M, V), StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
-    tracer, failed, failure = stepped_to_bound!!(memory, tracer, bound, max_steps)
+    (; tracer, failed, failure) = stepped_to_bound!!(memory, tracer, bound, max_steps)
     failed && return tracer, Err(failure)
     return tracer, Ok(copy(stored_view(memory, tracer.point)))
 end
@@ -27,23 +27,24 @@ function land!!(
 end
 
 """
-`land!!`'s steps: the advanced tracer, whether the trace failed, and the failure (of no meaning if it did not). The
-failure is a plain value: a kernel compiled by Julia 1.14 cannot read it out of a `Result` that a call returns.
+Advance the tracer to the bound or the first failure.
+Read `failure` when `failed` is true.
+Return the failure directly so Julia 1.14 can compile the landing kernel.
 """
 function stepped_to_bound!!(
         memory::M,
         tracer::T,
         bound::Bound{E},
         max_steps::Integer,
-    )::Tuple{T, Bool, StepFailure.Type{E}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
+    )::NamedTuple{(:tracer, :failed, :failure), Tuple{T, Bool, StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
     check_memory(memory, tracer)
     checked_limit(:max_steps, max_steps)
     while !on_bound(bound, stored_view(memory, tracer.point))
-        limit_reached(max_steps, tracer.steps) && return tracer, true, StepFailure.TooManySteps{E}()
+        limit_reached(max_steps, tracer.steps) && return (; tracer, failed = true, failure = StepFailure.TooManySteps{E}())
         tracer, stepped = step!!(memory, tracer, bound)
-        is_error(stepped) && return tracer, true, unwrap_error(stepped)
+        is_error(stepped) && return (; tracer, failed = true, failure = unwrap_error(stepped))
     end
-    return tracer, false, StepFailure.TooManySteps{E}()
+    return (; tracer, failed = false, failure = StepFailure.TooManySteps{E}())
 end
 
 """
@@ -187,6 +188,6 @@ function landed(
     started = CommonSolve.init(problem, algorithm; first_step)
     # A trace that fails at its start holds no step.
     is_error(started) && return Landing(problem.start, 0, zero(E), some(unwrap_error(started)))
-    tracer, failed, failure = stepped_to_bound!!(nothing, unwrap(started), bound, max_steps)
+    (; tracer, failed, failure) = stepped_to_bound!!(nothing, unwrap(started), bound, max_steps)
     return Landing(tracer.point, tracer.steps, tracer.step_length, failed ? some(failure) : none(StepFailure.Type{E}))
 end

@@ -1285,6 +1285,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin
         bound = Bound(2, E(3) / 4)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))
+        exhausted = PathFollowing.stepped_to_bound!!(nothing, tracer, bound, 0)
+        @test exhausted.failed && exhausted.failure == StepFailure.TooManySteps{E}() && exhausted.tracer.steps == 0
         tracer, landed = land!!(tracer, bound, 2)
         @test tracer.steps == 2 && unwrap_error(landed) == StepFailure.TooManySteps{E}()
         edge = unwrap(init(CurveProblem(Edge(one(E), true), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 4))

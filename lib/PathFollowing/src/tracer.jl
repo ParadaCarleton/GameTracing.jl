@@ -165,7 +165,7 @@ function reinit!!(
     reset_linear_guess!(tracer.linear)
     fresh = Tracer(
         problem, algorithm, copyto!(point, start), fill!(tracer.tangent, zero(E)), min(E(first_step), algorithm.step_control.max_step),
-        0, Int8(0), zero(E), freeze_metric!!(tracer.metric, start), freeze_metric!!(tracer.turn_metric, start), tracer.work,
+        0, Int8(0), zero(E), restart_metric!!(tracer.metric, algorithm.metric, start), restart_metric!!(tracer.turn_metric, algorithm.turn_metric, start), tracer.work,
         tracer.linear, tracer.memory_tag,
     )
     return started(nothing, fresh)

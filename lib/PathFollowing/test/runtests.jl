@@ -361,6 +361,18 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test old.point == expected.point && old.tangent ≈ expected.tangent
     end
 
+    @testset "reinit!! refreshes fixed weights from the trace configuration" begin
+        weights = ones(E, 2)
+        settings, first_step = algorithm(E; metric = FixedWeights(weights)), E(1) / 10
+        problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
+        old = unwrap(init(problem, settings; first_step))
+        weights[2] = E(4)
+        fresh = unwrap(init(problem, settings; first_step))
+        restarted = unwrap(reinit!!(old, problem; first_step))
+        @test restarted.metric.weights === old.metric.weights
+        @test restarted.tangent ≈ fresh.tangent
+    end
+
     if isdefined(LinearSolve, :WarmStart)
         @testset "reinit!! clears a Krylov solver's previous solution guess" begin
             solver = LinearSolve.KrylovJL_GMRES(; warm_start = LinearSolve.WarmStart.Previous)

@@ -879,15 +879,15 @@ end
 """
     logit_solve_lambda_batch(games, lam; settings, backend, workgroupsize)
 
-`logit_solve_lambda` on PathFollowing for each of `games` at the one precision `lam`: a `ProfileResult` per game, in
-order, on the host. Each game traces in its own work item on the KernelAbstractions `backend` (PathFollowing's
-`land_batch`), from its flat start with its own first step (`opening_step`). A failed trace gives the `TraceFailure`
-that `logit_solve_lambda` gives, its context `lam` (`LambdaContext`).
+Trace each game to precision `lam` with PathFollowing's `land_batch`.
+Start each trace at its flat point with its own first step (`opening_step`).
+Return one `ProfileResult` per game, in order, on the host.
+A failed trace gives the same `TraceFailure` as `logit_solve_lambda`, with `lam` in its context (`LambdaContext`).
 
 - `games`: `NormalFormGains` of one concrete type with static payoffs (`SArray`), every player with the same strategy count.
 - `settings`: `PathFollowingSettings` in the payoffs' float type, with `linear_solver = PathFollowing.StaticLU()`.
 - `backend`: the device that runs the traces. The problems copy to it, and the landings copy back.
-- `workgroupsize`: the work items per group. The CPU backend runs each group on one thread, so use a small group there.
+- `workgroupsize`: work items per device group or problems per CPU loop iteration.
 
 `lam` must be non-negative and finite in the trace's element type (`ArgumentError` otherwise). The traces run on
 static arrays and `StaticLU`, whose arithmetic differs from the mutable trace's: the profiles agree with

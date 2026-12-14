@@ -1336,6 +1336,21 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test occursin("BrittleCircle past radius 2", sprint(showerror, thrown))
     end
 
+    @testset "CPU batch scheduling does not allocate an index for each chunk" begin
+        start = SVector{2, E}(1, 0)
+        problem = CurveProblem(Circle(one(E)), start, SVector{2, E}(0, 1))
+        problems = fill(problem, 8192)
+        first_steps = fill(E(1) / 10, length(problems))
+        landings = similar(problems, Landing{typeof(start), E})
+        backend, settings, bound = KernelAbstractions.CPU(), static_algorithm(E), Bound(2, zero(E))
+        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, 1)
+        PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
+        one_per_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, 1)
+        one_chunk = @allocated PathFollowing.run_landings!(backend, landings, problems, settings, first_steps, bound, 0, length(problems))
+        @test one_per_chunk <= one_chunk + length(problems) * (sizeof(Int) ÷ 2)
+        @test all(landing -> landing.point == start && iszero(landing.steps), landings)
+    end
+
     @testset "land_batch checks on the host every input that init or a work item would throw on" begin
         circle = CurveProblem(Circle(one(E)), SVector{2, E}(1, 0), SVector{2, E}(0, 1))
         bound = Bound(2, E(3) / 4)

@@ -71,13 +71,14 @@ end
 """
     land_batch(problems, algorithm, first_steps, bound, max_steps; workgroupsize)
 
-Trace each of `problems` from its start to `bound`, one KernelAbstractions work item each, on the device that holds
-`problems`: `init` with its first step from `first_steps`, then `land!!` with its `max_steps`. Return a `Landing` for each, in an array
-on that device, once the device has finished.
+Trace each problem from its start to `bound` on the device that holds `problems`.
+Use its first step from `first_steps` and its step budget from `max_steps`.
+Return one `Landing` per problem on the same device after all traces finish.
 
 Each start must be static (an `SVector`), with `linear_solver = StaticLU()`, and `algorithm` and the problems isbits.
-`workgroupsize` is the work items per group. On the CPU, Julia's threads land the problems, `workgroupsize` a task, and
-an exception reaches the caller.
+On a device, launch one work item per problem and use `workgroupsize` work items per group.
+On the CPU, use Julia threads to process up to `workgroupsize` problems per loop iteration.
+If a CPU trace throws, the caller receives the thread's exception.
 
 An exception in a work item aborts the whole launch, so the host checks the inputs first (`check_batch`). A device
 cannot catch an exception, so a callback that throws in a work item still aborts the batch: `system!!`, `converged`,
@@ -129,8 +130,12 @@ function run_landings!(
         max_steps::Int,
         workgroupsize::Int,
     )::Nothing
-    Threads.@threads for chunk in collect(Iterators.partition(eachindex(landings, problems, first_steps), workgroupsize))
-        for index in chunk
+    indices = eachindex(landings, problems, first_steps)
+    last_position = lastindex(indices)
+    Threads.@threads for chunk_start in firstindex(indices):workgroupsize:last_position
+        chunk_end = chunk_start + min(workgroupsize - 1, last_position - chunk_start)
+        for position in chunk_start:chunk_end
+            index = indices[position]
             landings[index] = landed(problems[index], algorithm, first_steps[index], bound, max_steps)
         end
     end

@@ -366,8 +366,8 @@ end
 end
 
 """
-`landing_stop!!` from the start of `tracer`'s problem to `precision` under `plan`, on `tracer`'s arrays
-(`PathFollowing.reinit!!`): `(; steps, landed, bytes)`, the bytes of a second landing after the first compiles it.
+Warm up `landing_stop!!` from the start of `tracer`'s problem to `precision` under `plan`.
+Return `(; steps, landed, bytes)` from the measured landing on the restarted tracer.
 """
 function restarted_landing(tracer::PathFollowing.Tracer{E}, plan::EndpointPlan, precision::E)::NamedTuple where {E <: Real}
     (; problem) = tracer
@@ -378,7 +378,9 @@ function restarted_landing(tracer::PathFollowing.Tracer{E}, plan::EndpointPlan, 
     )
     warmed = land(restart())
     restarted = restart()
-    return (; steps = warmed.tracer.steps, landed = !is_error(warmed.outcome), bytes = @allocated land(restarted))
+    bytes = @allocated (measured = land(restarted))
+    landed = !is_error(warmed.outcome) && !is_error(measured.outcome) && last(measured.tracer.point) == precision
+    return (; steps = measured.tracer.steps, landed, bytes)
 end
 
 # This pins the code alone. Julia 1.13's JIT link race also boxed each step's tracer, bound and result (2,640 bytes),

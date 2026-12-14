@@ -14,6 +14,13 @@ struct StaticSolve{F <: StaticArrays.LU}
     factorization::F
 end
 
+"""Restore the zero solution guess from initialization. Keep the solver's work arrays."""
+function reset_linear_guess!(linear::CachedSolve)::Nothing
+    guess = linear.cache.u
+    fill!(guess, zero(eltype(guess)))
+    return nothing
+end
+
 """The state of `solver` for the bordered systems of `work`: a `CachedSolve` for a mutable start."""
 function linear_state(solver::Any, work::Workspace)::CachedSolve
     work.bordered isa StaticArray && throw(ArgumentError(lazy"a static start needs linear_solver = StaticLU(); got $solver"))

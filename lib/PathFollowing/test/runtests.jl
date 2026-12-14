@@ -7,7 +7,7 @@ using GPUArraysCore: allowscalar
 using JLArrays: JLArray, JLBackend
 using KernelAbstractions: KernelAbstractions, @groupsize, @index, @kernel, @localmem
 using LinearAlgebra: LinearAlgebra, det
-using LinearSolve: LUFactorization, QRFactorization
+using LinearSolve: LinearSolve, LUFactorization, QRFactorization
 using Moshi.Data: isa_variant
 using StaticArrays: SMatrix, SVector
 using Supposition: Data, @check
@@ -359,6 +359,21 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         restarted = unwrap(reinit!!(old, borrowed; first_step))
         @test restarted.point == expected.point && restarted.tangent ≈ expected.tangent
         @test old.point == expected.point && old.tangent ≈ expected.tangent
+    end
+
+    if isdefined(LinearSolve, :WarmStart)
+        @testset "reinit!! clears a Krylov solver's previous solution guess" begin
+            solver = LinearSolve.KrylovJL_GMRES(; warm_start = LinearSolve.WarmStart.Previous)
+            settings, first_step = algorithm(E; linear_solver = solver), E(1) / 10
+            old_problem = CurveProblem(Circle(sqrt(E(2))), E[1, 1], E[0, 1])
+            radius = sqrt(eps(E)) / 16
+            problem = CurveProblem(Circle(radius), E[radius, 0], E[0, 1])
+            old = unwrap(init(old_problem, settings; first_step))
+            # The old guess [-1, 1] already meets GMRES's residual tolerance at the new start.
+            fresh = unwrap(init(problem, settings; first_step))
+            restarted = unwrap(reinit!!(old, problem; first_step))
+            @test restarted.tangent ≈ fresh.tangent
+        end
     end
 
     @testset "reinit!! starts a fresh group trace in the new problem's memory" begin

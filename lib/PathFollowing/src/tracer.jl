@@ -162,6 +162,7 @@ function reinit!!(
         (Base.mightalias(start, array) || Base.mightalias(direction, array)) && return init(problem, algorithm; first_step)
     end
     foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
+    reset_linear_guess!(tracer.linear)
     fresh = Tracer(
         problem, algorithm, copyto!(point, start), fill!(tracer.tangent, zero(E)), min(E(first_step), algorithm.step_control.max_step),
         0, Int8(0), zero(E), freeze_metric!!(tracer.metric, start), freeze_metric!!(tracer.turn_metric, start), tracer.work,

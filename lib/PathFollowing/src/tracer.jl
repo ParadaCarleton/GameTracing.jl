@@ -158,9 +158,11 @@ function reinit!!(
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
     length(start) == length(point) ||
         throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
-    for array in (point, tracer.tangent, values(getfields(tracer.work))...)
-        (Base.mightalias(start, array) || Base.mightalias(direction, array)) && return CommonSolve.init(problem, algorithm; first_step)
-    end
+    # `ntuple` over `Val` writes one call per array. A `for` loop or `any` over this mixed tuple of 15 vectors and
+    # matrices recurses and boxes the tuple's rest at each element.
+    arrays = (point, tracer.tangent, values(getfields(tracer.work))...)
+    borrowed = ntuple(index -> Base.mightalias(start, arrays[index]) || Base.mightalias(direction, arrays[index]), Val(length(arrays)))
+    any(borrowed) && return CommonSolve.init(problem, algorithm; first_step)
     foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
     reset_linear_guess!(tracer.linear)
     fresh = Tracer(

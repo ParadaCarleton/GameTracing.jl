@@ -373,11 +373,12 @@ function restarted_landing(tracer::PathFollowing.Tracer{E}, plan::EndpointPlan, 
     (; problem) = tracer
     first_step = GameTracing.opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
     restart()::PathFollowing.Tracer{E} = unwrap(PathFollowing.reinit!!(tracer, problem; first_step))
-    land(restarted::PathFollowing.Tracer{E})::Tuple =
-        GameTracing.landing_stop!!(nothing, restarted, precision, plan.max_steps, GameTracing.AcceptAll(), GameTracing.QuietSteps())
-    landed_tracer, _, landed = land(restart())
+    land(restarted::PathFollowing.Tracer{E})::NamedTuple = NamedTuple{(:tracer, :corrections, :outcome)}(
+        GameTracing.landing_stop!!(nothing, restarted, precision, plan.max_steps, GameTracing.AcceptAll(), GameTracing.QuietSteps()),
+    )
+    warmed = land(restart())
     restarted = restart()
-    return (; steps = landed_tracer.steps, landed = !is_error(landed), bytes = @allocated land(restarted))
+    return (; steps = warmed.tracer.steps, landed = !is_error(warmed.outcome), bytes = @allocated land(restarted))
 end
 
 # This pins the code alone. Julia 1.13's JIT link race also boxed each step's tracer, bound and result (2,640 bytes),

@@ -153,12 +153,9 @@ function (pass::ThresholdPass)(
         logits::AbstractVector{E},
         ::Real,
     )::Tuple{G, S, P} where {E <: Real, G <: AbstractVector, S <: AbstractMatrix, P <: AbstractVector}
-    # One logit, and scalar broadcasts to write: a kernel runs a pass that allocates nothing, and a `GroupArray` has no
-    # `setindex!`.
-    stay = inv(one(E) + exp(pass.threshold - logits[1]))
-    gain .= pass.amplitude * stay
-    gain_slope .= pass.amplitude * stay * (one(E) - stay)
-    gain_precision_slope .= zero(E)
+    gain = @into!! gain .= pass.amplitude .* inv.(one(E) .+ exp.(pass.threshold .- logits))
+    gain_slope = @into!! gain_slope .= pass.amplitude .* logistic_slope.(transpose(logits) .- pass.threshold)
+    gain_precision_slope = @into!! gain_precision_slope .= zero(E)
     return gain, gain_slope, gain_precision_slope
 end
 

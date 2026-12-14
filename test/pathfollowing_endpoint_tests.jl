@@ -340,11 +340,16 @@ end
     pass_work = GameTracing.pass_workspace(game.pass!!, flat)
     problem = GameTracing.path_problem(game.pass!!, flat, GameTracing.trace_start(game, flat, pass_work), pass_work)
     GameTracing.plan_init(problem, plan)
-    endpoint_record!!(game, flat, plan, tracer)
+    fresh_run = endpoint_record!!(game, flat, plan, nothing)
+    reused_run = endpoint_record!!(game, flat, plan, tracer)
+    @test reused_run.point === tracer.point
+    @test reused_run.record.steps > 0 && reused_run.record.steps == fresh_run.record.steps
+    @test reused_run.record.corrections == fresh_run.record.corrections
     setup = @allocated GameTracing.plan_init(problem, plan)
     reused = @allocated endpoint_record!!(game, flat, plan, tracer)
-    fresh = @allocated endpoint_record!!(game, flat, plan)
+    fresh = @allocated endpoint_record!!(game, flat, plan, nothing)
     # The steps allocate alike in both traces, so the reused tracer saves its setup: most of a new tracer's bytes.
+    @test setup > 0
     @test fresh - reused >= 3 * setup / 4
     other = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1) / 8), first(passes), 6)
     @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)

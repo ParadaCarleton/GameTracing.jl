@@ -1322,9 +1322,26 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test landings isa Vector{eltype(expected)} && isequal(landings, expected)
         device_landings = land_batch(JLArray(problems), settings, JLArray(first_steps), bound, 40; workgroupsize = 2)
         # JLArrays runs the kernel compiled by PoCL, which rounds apart from the host.
-        results, hosted = landing_result.(collect(device_landings)), landing_result.(expected)
-        @test device_landings isa JLArray && is_error.(results) == is_error.(hosted)
-        @test all(isapprox(landed.point, host.point; atol = 10 * tolerance, nans = true) for (landed, host) in zip(collect(device_landings), expected))
+        records = Array(device_landings)
+        results = landing_result.(records)
+        @test device_landings isa JLArray && is_error.(results) == is_error.(outcomes)
+        @test all(isapprox(landed.point, host.point; atol = 10 * tolerance, nans = true) for (landed, host) in zip(records, expected))
+        @test all(landing -> landing.point[2] == bound.value, records[[1, 2, 4]])
+        @test unwrap_error(results[3]) == StepFailure.TooManySteps{E}() && records[3].steps == 40
+        @test unwrap_error(results[5]) == StepFailure.NotFiniteStart{E}()
+        @test iszero(records[5].steps) && iszero(records[5].step_length)
+    end
+
+    @testset "a compiled batch landing preserves a refused step's failure payload" begin
+        start = SVector{2, E}(0, 0)
+        problem = CurveProblem(Edge(E(1) / 10, true), start, SVector{2, E}(1, 1))
+        first_step = E(1) / 4
+        settings = static_algorithm(E; max_refusals = 0)
+        # The first predictor enters the singular region before it reaches the bound.
+        records = land_batch(JLArray([problem]), settings, JLArray([first_step]), Bound(2, one(E)), 1; workgroupsize = 1)
+        record = only(Array(records))
+        @test record.point == start && iszero(record.steps) && record.step_length == first_step
+        @test unwrap_error(landing_result(record)) == StepFailure.TooManyRefusals(SingularSystem, first_step, 1)
     end
 
     @testset "land_batch aborts loud when a callback throws in a work item past the host's check" begin

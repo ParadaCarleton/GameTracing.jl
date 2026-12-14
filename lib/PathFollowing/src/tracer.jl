@@ -152,14 +152,14 @@ function reinit!!(
         first_step::Real,
     )::Result{T, StepFailure.Type{E}} where {E <: Real, V <: AbstractVector{E}, P <: CurveProblem, T <: Tracer{E, V, P}}
     (; algorithm, point) = tracer
-    point isa Union{StaticArray, AnyGPUArray} && return init(problem, algorithm; first_step)
+    point isa Union{StaticArray, AnyGPUArray} && return CommonSolve.init(problem, algorithm; first_step)
     valid_first_step(E(first_step)) || throw(ArgumentError(lazy"first_step must be positive and finite in $E; got $first_step"))
     (; start, direction) = problem
     length(direction) == length(start) || throw(DimensionMismatch("start and direction differ in length"))
     length(start) == length(point) ||
         throw(DimensionMismatch(lazy"a tracer of $(length(point)) coordinates cannot trace a start of $(length(start))"))
     for array in (point, tracer.tangent, values(getfields(tracer.work))...)
-        (Base.mightalias(start, array) || Base.mightalias(direction, array)) && return init(problem, algorithm; first_step)
+        (Base.mightalias(start, array) || Base.mightalias(direction, array)) && return CommonSolve.init(problem, algorithm; first_step)
     end
     foreach(array -> fill!(array, zero(E)), getfields(tracer.work))
     reset_linear_guess!(tracer.linear)
@@ -179,7 +179,7 @@ function reinit!!(
     )::Result{<:Tracer{E}, StepFailure.Type{E}} where {E <: Real, S}
     length(problem.start) == only(tracer.point.dims) ||
         throw(DimensionMismatch("the group tracer and new start differ in width"))
-    return init(problem, tracer.algorithm; first_step)
+    return CommonSolve.init(problem, tracer.algorithm; first_step)
 end
 
 """Throw unless `memory` is the memory that `tracer` started in, by its tag (`memory_tag`)."""

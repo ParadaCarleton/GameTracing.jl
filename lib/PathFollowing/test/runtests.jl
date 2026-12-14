@@ -348,6 +348,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         static = CurveProblem(Circle(E(2)), SVector(E(0), E(2)), SVector(-one(E), zero(E)))
         static_tracer = unwrap(init(CurveProblem(Circle(E(2)), SVector(E(2), E(0)), SVector(zero(E), one(E))), static_settings; first_step = step))
         @test unwrap(reinit!!(static_tracer, static; first_step = step)).point == unwrap(init(static, static_settings; first_step = step)).point
+        @test_throws ArgumentError reinit!!(static_tracer, static; first_step = zero(E))
     end
 
     @testset "reinit!! preserves a start and direction borrowed from the old trace" begin

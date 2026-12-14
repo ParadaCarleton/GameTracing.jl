@@ -299,7 +299,7 @@ function static_pass(pass::LinearGainPass)::LinearGainPass
     return LinearGainPass(SMatrix{width, width}(pass.interaction), SVector{width}(pass.stand_alone))
 end
 
-static_pass(pass::Any)::HostedPass = HostedPass(pass)
+static_pass(pass::ThresholdPass)::ThresholdPass = pass
 
 @testset "trace_start in group memory keeps only the start taken, and it equals the Vector start ($element)" for element in (Float32, widen(Float32))
     for (; pass, width) in endpoint_cases(element)
@@ -428,7 +428,8 @@ end
             failure = unwrap_error(result)
             @test stalls_off_endpoint(failure, point)
             moved = GameTracing.log_probability_change(point, failure.cause.stall.iterate, GameTracing.logit_ranges(pass))
-            @test isapprox(moved, failure.cause.stall.correction; rtol = sqrt(eps(element)))
+            # The correction is a difference of near-equal numbers, and the kernel rounds apart from the host.
+            @test isapprox(moved, failure.cause.stall.correction; rtol = sqrt(eps(element)), atol = 4 * eps(element))
         else
             @test iszero(unwrap(result).logit_accuracy)
         end

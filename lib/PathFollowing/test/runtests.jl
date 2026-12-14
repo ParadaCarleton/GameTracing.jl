@@ -811,6 +811,11 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         end
     end
 
+    @testset "set_element!! writes a GPU array in place" begin
+        array = JLArray(E[1, 2])
+        @test PathFollowing.set_element!!(array, 2, E(5)) === array && Array(array) == E[1, 5]
+    end
+
     @testset "host weights of any vector type freeze onto a GPU array type" begin
         # Host weights of any vector type reach the device in one copy, never element by element.
         for weights in (E[1, 2], E(1):E(1):E(2), view(E[1, 2, 3], 1:2))

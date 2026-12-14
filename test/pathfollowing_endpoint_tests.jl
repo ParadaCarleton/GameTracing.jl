@@ -348,9 +348,10 @@ end
     setup = @allocated GameTracing.plan_init(problem, plan)
     reused = @allocated endpoint_record!!(game, flat, plan, tracer)
     fresh = @allocated endpoint_record!!(game, flat, plan, nothing)
-    # The steps allocate alike in both traces, so the reused tracer saves its setup: most of a new tracer's bytes.
+    # The steps allocate alike in both traces, so the reused tracer saves most of its setup bytes.
+    # The share varies with dependency versions: 72% at the oldest compatible versions, more at the newest.
     @test setup > 0
-    @test fresh - reused >= 3 * setup / 4
+    @test fresh - reused > setup / 2
     other = accepting_plan(PathFollowingSettings{element}(; max_steps = STEP_BUDGET, max_step = element(1) / 8), first(passes), 6)
     @test_throws "another plan's algorithm" endpoint_record!!(game, flat, other, tracer)
 end

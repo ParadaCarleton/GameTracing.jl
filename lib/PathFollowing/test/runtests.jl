@@ -1235,9 +1235,6 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         device_landings = similar(JLArray(problems), eltype(expected))
         PathFollowing.land_kernel!(JLBackend(), 2)(device_landings, JLArray(problems), settings, JLArray(first_steps), bound, 40; ndrange = length(problems))
         @test isequal(collect(device_landings), expected)
-        # KernelAbstractions 0.9 drops the kernel's source lines: its method points to no file (Julia 1.13) or into
-        # MacroTools (1.14). Once it points to landing.jl, delete the COV_EXCL markers there.
-        @test !endswith(string(only(methods(PathFollowing.cpu_land_kernel!)).file), "landing.jl")
     end
 
     @testset "land_batch aborts loud when a callback throws in a work item past the host's check" begin

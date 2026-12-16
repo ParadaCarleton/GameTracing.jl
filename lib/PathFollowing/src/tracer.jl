@@ -244,7 +244,7 @@ end
 """
 @noinline function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}} where {E <: Real, T <: Tracer{E}}
     tracer, round = run_rounds!!(memory, tracer, Round{E}(Starting), nothing, StartOnly())
-    failed(round) && return Err(step_failure(round))
+    step_failed(round) && return Err(step_failure(round))
     return Ok(tracer)
 end
 
@@ -298,7 +298,7 @@ A tracer in group memory takes its `GroupMemory` first; any other takes none.
     on_bound(bound, stored_view(memory, tracer.point)) && throw(ArgumentError(lazy"the point lies on the bound $bound"))
     tracer, round = predict!!(memory, tracer, Round{E}(Predicting), bound)
     tracer, round = run_rounds!!(memory, tracer, round, bound, OneStep())
-    failed(round) && return tracer, Err(step_failure(round))
+    step_failed(round) && return tracer, Err(step_failure(round))
     return tracer, Ok(accepted_step(round))
 end
 

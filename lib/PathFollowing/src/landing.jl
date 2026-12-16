@@ -38,7 +38,7 @@ function stepped_to_bound!!(
         max_steps::Integer,
     )::NamedTuple{(:tracer, :failed, :failure), Tuple{T, Bool, StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
     tracer, round = trace!!(memory, tracer, bound, max_steps, every_step; pins = false)
-    failed(round) && return (; tracer, failed = true, failure = step_failure(round))
+    step_failed(round) && return (; tracer, failed = true, failure = step_failure(round))
     return (; tracer, failed = false, failure = StepFailure.TooManySteps{E}())
 end
 

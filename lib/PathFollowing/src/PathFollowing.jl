@@ -46,7 +46,7 @@ public set_element!!
 # For a wrapper that runs a trace on whatever memory holds its start.
 public group_memory, with_scratch, group_solve!!
 # For a wrapper that runs a whole trace in one loop and reads how it ended.
-public trace!!, Round, RoundStop, step_failure, failed, Landed, Pinned, Halted, StartNotFinite, StartSingular
+public trace!!, Round, RoundStop, step_failure, step_failed, Landed, Pinned, Halted, StartNotFinite, StartSingular
 # For wrappers that share its optional budgets.
 public checked_limit, limit_reached
 

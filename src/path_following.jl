@@ -663,7 +663,7 @@ function round_stop(
         round::PathFollowing.Round{E},
         plan::EndpointPlan{<:Any, <:Any, E},
     )::EndpointStop.Type{E} where {E <: Real}
-    PathFollowing.failed(round) && return EndpointStop.StepFailed(PathFollowing.step_failure(round))
+    PathFollowing.step_failed(round) && return EndpointStop.StepFailed(PathFollowing.step_failure(round))
     round.stop == PathFollowing.Halted && return EndpointStop.Halted{E}()
     (; refusal) = round.attempt
     refusal == PathFollowing.NotFiniteResidual && return EndpointStop.NotFiniteCheck{E}()

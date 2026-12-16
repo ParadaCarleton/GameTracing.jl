@@ -111,11 +111,8 @@ check in it must leave every branch of that caller too: IRVModel's stay games of
     home = tracer
     while round.stage != Finished
         tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
-        if !solves_not_finite(memory) && round.stage == Pinning && finite && all(iszero, stored_view(memory, tracer.work.residual))
-            return tracer, pinned(round, NoRefusal)
-        end
         solved = false
-        if finite || solves_not_finite(memory)
+        if solves_round(memory, tracer, round.stage, finite)
             tracer, solved = solve_round!!(memory, tracer, round.stage)
         end
         tracer, round = read_round!!(memory, tracer, round, finite, solved, bound, goal)
@@ -125,17 +122,25 @@ check in it must leave every branch of that caller too: IRVModel's stay games of
 end
 
 """
-Whether a round solves a system that is not finite, whose solution no stage reads. `GroupLU` takes one, and a branch around
-the solve costs a GPU registers: IRVModel's stay games take 2% longer with it. A host's solver may throw on one.
+Whether the round at `stage` solves its system. On the host, only where a stage reads the solution: never for a system that is
+not `finite`, nor for the pinned correction of an exact root, whose Jacobian may be singular, as a host's solver may throw on
+either. In group memory always: `GroupLU` takes any system, and a branch around the solve costs a GPU registers, so that
+IRVModel's stay games take 2% longer.
 """
-solves_not_finite(::Nothing)::Bool = false
-solves_not_finite(::GroupMemory)::Bool = true
+solves_round(::GroupMemory, ::Tracer, ::RoundStage, ::Bool)::Bool = true
+function solves_round(::Nothing, tracer::Tracer, stage::RoundStage, finite::Bool)::Bool
+    return finite && !(stage == Pinning && all(iszero, tracer.work.residual))
+end
 
 """
 `tracer` with the storage of `home`, the same trace before its rounds. Arrays in group memory never move, but the compiler
-cannot see that through a call that returns its array. Without this, each array's place is state of a GPU's loop.
+cannot see that through a call that returns its array. Without this, each array's place is state of a GPU's loop. The metrics
+keep their new values: one can hold numbers beside its arrays.
 """
-at_home(::T, tracer::T)::T where {T <: Tracer} = tracer
+function at_home(::T, tracer::T)::T where {T <: Tracer}
+    return tracer
+end
+
 @inline function at_home(home::T, tracer::T)::T where {E <: Real, T <: Tracer{E, GroupHandle{E, 1}}}
     (; point, tangent, work) = home
     return setproperties(tracer, (; point, tangent, work))
@@ -318,8 +323,13 @@ end
 end
 
 """The distance in `E` that `check` allows between a step's point and its two half steps' point: zero without a check, which takes no half steps."""
-split_tolerance(::Nothing, ::Type{E})::E where {E <: Real} = zero(E)
-split_tolerance(check::HalfStepCheck{E}, ::Type{E})::E where {E <: Real} = check.tolerance
+function split_tolerance(::Nothing, ::Type{E})::E where {E <: Real}
+    return zero(E)
+end
+
+function split_tolerance(check::HalfStepCheck{E}, ::Type{E})::E where {E <: Real}
+    return check.tolerance
+end
 
 """Move to the accepted point (`accept_point!!`), and go on as `goal` says. A point that moves nowhere ends the rounds."""
 @inline function read_accepted!!(
@@ -383,15 +393,16 @@ end
 @inline function read_pin!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     finite || return tracer, pinned(round, NotFiniteResidual)
-    solves_not_finite(memory) && all(iszero, viewed(tracer.work.residual)) && return tracer, pinned(round, NoRefusal)
+    all(iszero, viewed(tracer.work.residual)) && return tracer, pinned(round, NoRefusal)
     solved || return tracer, pinned(round, SingularSystem)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.point) .+ viewed(tracer.work.candidate)))
     return tracer, pinned(round, NoRefusal)
 end
 
 """End the run after pinning, with the correction's refusal."""
-pinned(round::Round{E}, refusal::Refusal)::Round{E} where {E <: Real} =
-    finished(setproperties(round, (; attempt = refused(E, refusal))), Pinned)
+function pinned(round::Round{E}, refusal::Refusal)::Round{E} where {E <: Real}
+    return finished(setproperties(round, (; attempt = refused(E, refusal))), Pinned)
+end
 
 """`tracer` ready for a round at `Pinning`: its point as the iterate, the unit vector along `coordinate` as the border row."""
 function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T <: Tracer}
@@ -402,8 +413,10 @@ function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T 
 end
 
 """The trace after the start's tangent, as `goal` says: ended, at the first predictor, or at the bound's pinned correction."""
-after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}} =
-    (tracer, finished(round, Started))
+function after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+    return tracer, finished(round, Started)
+end
+
 function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     on_bound(bound, stored_view(memory, tracer.point)) && return arrived!!(goal, memory, tracer, round, bound)
     return tracer, next_step(goal, tracer, round)
@@ -422,8 +435,10 @@ function next_step(goal::ToBound, tracer::Tracer, round::Round)::Round
 end
 
 """The trace after an accepted step, as `goal` says: ended, at the next step's predictor, or at the bound's pinned correction."""
-after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}} =
-    (tracer, finished(round, Stepped))
+function after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+    return tracer, finished(round, Stepped)
+end
+
 function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     point = stored_view(memory, tracer.point)
     goes_on = goal.each_step(point, tracer.steps, accepted_step(round))
@@ -438,9 +453,9 @@ function accepted_step(round::Round{E})::AcceptedStep{E} where {E <: Real}
 end
 
 """Whether `round` ended in a failure, which `step_failure` gives."""
-failed(round::Round)::Bool = round.stop >= StartNotFinite
+step_failed(round::Round)::Bool = round.stop >= StartNotFinite
 
-"""The `StepFailure` that ended `round`. Read it only when `failed(round)`."""
+"""The `StepFailure` that ended `round`. Read it only when `step_failed(round)`."""
 function step_failure(round::Round{E})::StepFailure.Type{E} where {E <: Real}
     (; stop, last_refusal, refusals, taken) = round
     stop == StartNotFinite && return StepFailure.NotFiniteStart{E}()
@@ -459,7 +474,7 @@ end
 
 Run a started `tracer` to `bound` in one loop (`run_rounds!!`), and say how it ended in a `Round`: `stop` is `Landed`, or
 `Pinned` after a pinned correction on the bound (`pins`), whose refusal is `round.attempt.refusal`; `Halted`; or a failure
-(`failed`, `step_failure`). `corrections` counts the accepted steps' corrector iterations. A point on the bound ends at once.
+(`step_failed`, `step_failure`). `corrections` counts the accepted steps' corrector iterations. A point on the bound ends at once.
 `each_step(point, steps, accepted)` sees each accepted point, and its `false` short of the bound halts the trace.
 `max_steps` counts the steps since `init`, and `nothing` sets no budget. Use only the returned tracer.
 `F` makes Julia specialize on `each_step`: it does not for a function that a method only passes on.

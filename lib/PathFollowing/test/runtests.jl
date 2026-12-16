@@ -1379,7 +1379,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             end
             grouped && reset_memory!(memory)
             traced, round = PathFollowing.trace!!(problem(), settings, bound, nothing, watch; first_step = E(1) / 2, pins = false)
-            @test round.stop == PathFollowing.Landed && !PathFollowing.failed(round)
+            @test round.stop == PathFollowing.Landed && !PathFollowing.step_failed(round)
             @test length(points) > 2 && (seen, seen_refusals) == (points, refusals)
             @test (traced.steps, round.corrections) == (length(points), corrections)
         end
@@ -1417,7 +1417,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             @test (round.stop, again.steps) == (stop, 0)
         end
         tracer, round = traced(circle, bound, nothing, (_, steps, _) -> steps < 2; pins = true)
-        @test (round.stop, tracer.steps) == (PathFollowing.Halted, 2) && !PathFollowing.failed(round)
+        @test (round.stop, tracer.steps) == (PathFollowing.Halted, 2) && !PathFollowing.step_failed(round)
         @test_throws "without a failure" PathFollowing.step_failure(round)
         # A `false` on the bound itself does not undo the landing.
         _, round = traced(circle, bound, nothing, (point, _, _) -> point[2] != bound.value; pins = false)
@@ -1429,7 +1429,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
                 (CurveProblem(Circle(one(E)), E[1, 0], E[1, 0]), nothing, StepFailure.SingularStart{E}()),
             )
             _, round = traced(problem, bound, max_steps, every; pins = true)
-            @test PathFollowing.failed(round) && PathFollowing.step_failure(round) == failure
+            @test PathFollowing.step_failed(round) && PathFollowing.step_failure(round) == failure
         end
         @test_throws ArgumentError traced(circle, bound, -1, every; pins = false)
     end

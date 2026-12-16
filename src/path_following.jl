@@ -1,5 +1,5 @@
 using CommonSolve: CommonSolve
-using ErrorTypes: @unwrap_or, Err, Ok, Result, is_error, unwrap, unwrap_error
+using ErrorTypes: Err, Ok, Result, is_error, unwrap, unwrap_error
 using KernelAbstractions: KernelAbstractions
 using LinearSolve: LinearSolve
 using Logging: @debug

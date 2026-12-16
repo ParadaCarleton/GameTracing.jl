@@ -99,7 +99,7 @@ and the border row of the next round.
 The functions a round calls are `@inline`: a call copies the whole `Tracer` in and out, which cost host traces of 3-player
 games 10%. A trace calls each from one place, so inlining repeats no code.
 `@noinline` keeps the loop its own function in GPU kernels. Inlined into a caller, it runs out of registers, and each bounds
-check in it must leave every branch of that caller too: 6-filer stay games of IRVModel then take 23% longer.
+check in it must leave every branch of that caller too: IRVModel's stay games of 2-11 players then take 11% longer.
 """
 @noinline function run_rounds!!(
         memory::TraceMemory,
@@ -112,7 +112,7 @@ check in it must leave every branch of that caller too: 6-filer stay games of IR
     while round.stage != Finished
         tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
         solved = false
-        if finite
+        if finite || solves_not_finite(memory)
             tracer, solved = solve_round!!(memory, tracer, round.stage)
         end
         tracer, round = read_round!!(memory, tracer, round, finite, solved, bound, goal)
@@ -120,6 +120,13 @@ check in it must leave every branch of that caller too: 6-filer stay games of IR
     end
     return tracer, round
 end
+
+"""
+Whether a round solves a system that is not finite, whose solution no stage reads. `GroupLU` takes one, and a branch around
+the solve costs a GPU registers: IRVModel's stay games take 2% longer with it. A host's solver may throw on one.
+"""
+solves_not_finite(::Nothing)::Bool = false
+solves_not_finite(::GroupMemory)::Bool = true
 
 """
 `tracer` with the storage of `home`, the same trace before its rounds. Arrays in group memory never move, but the compiler

@@ -111,6 +111,9 @@ check in it must leave every branch of that caller too: IRVModel's stay games of
     home = tracer
     while round.stage != Finished
         tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
+        if !solves_not_finite(memory) && round.stage == Pinning && finite && all(iszero, stored_view(memory, tracer.work.residual))
+            return tracer, pinned(round, NoRefusal)
+        end
         solved = false
         if finite || solves_not_finite(memory)
             tracer, solved = solve_round!!(memory, tracer, round.stage)
@@ -379,13 +382,16 @@ end
 """The pinned correction's iterate, `point + Δ`, or its refusal in `round.attempt`. Where `H` is exactly zero, the point stays."""
 @inline function read_pin!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
-    pinned(refusal::Refusal) = finished(setproperties(round, (; attempt = refused(E, refusal))), Pinned)
-    finite || return tracer, pinned(NotFiniteResidual)
-    all(iszero, viewed(tracer.work.residual)) && return tracer, pinned(NoRefusal)
-    solved || return tracer, pinned(SingularSystem)
+    finite || return tracer, pinned(round, NotFiniteResidual)
+    solves_not_finite(memory) && all(iszero, viewed(tracer.work.residual)) && return tracer, pinned(round, NoRefusal)
+    solved || return tracer, pinned(round, SingularSystem)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.point) .+ viewed(tracer.work.candidate)))
-    return tracer, pinned(NoRefusal)
+    return tracer, pinned(round, NoRefusal)
 end
+
+"""End the run after pinning, with the correction's refusal."""
+pinned(round::Round{E}, refusal::Refusal)::Round{E} where {E <: Real} =
+    finished(setproperties(round, (; attempt = refused(E, refusal))), Pinned)
 
 """`tracer` ready for a round at `Pinning`: its point as the iterate, the unit vector along `coordinate` as the border row."""
 function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T <: Tracer}

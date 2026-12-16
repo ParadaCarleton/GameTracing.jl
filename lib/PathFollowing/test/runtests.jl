@@ -159,6 +159,9 @@ function PathFollowing.metric_apply!!(out::V, frozen::CountingFrozen{E}, vector:
     return @into!! out .= frozen.weights .* vector
 end
 
+"""A LinearSolve callback that throws on singular systems."""
+strict_solve(matrix::AbstractMatrix, rhs::AbstractVector, ::Any...)::AbstractVector = matrix \ rhs
+
 """
 The tracer and its `AcceptedStep` after a half step up the unit circle from `(1, 0)`, with no step-control targets, its
 corrector settling at `settle`.
@@ -1317,6 +1320,14 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test refusal == SingularSystem
         tracer, refusal = pinned_correction!!(unwrap(init(CurveProblem(Fold(), E[0, 0], E[1, 0]), algorithm(E); first_step = E(1) / 10)), 2)
         @test refusal == NoRefusal && tracer.work.iterate == E[0, 0] && tracer.work.iterate !== tracer.point
+        strict = algorithm(E; linear_solver = LinearSolve.LinearSolveFunction(strict_solve))
+        root = unwrap(init(CurveProblem(Fold(), E[0, 0], E[1, 0]), strict; first_step = E(1) / 10))
+        pinned_root, refusal = pinned_correction!!(root, 2)
+        @test refusal == NoRefusal && pinned_root.work.iterate == root.point
+        group_root = CurveProblem(Fold(), group_vector(memory, E[0, 0]), group_vector(memory, E[1, 0]))
+        started_root = unwrap(init(group_root, algorithm(E; linear_solver = GroupLU()); first_step = E(1) / 10))
+        pinned_group, refusal = pinned_correction!!(memory, started_root, 2)
+        @test refusal == NoRefusal && collect(group_view(memory, pinned_group).work.iterate) == E[0, 0]
         # The second evaluation, the correction's, is NaN.
         _, refusal = pinned_correction!!(unwrap(init(CurveProblem(Flaky(0, 2, false), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 10)), 1)
         @test refusal == NotFiniteResidual

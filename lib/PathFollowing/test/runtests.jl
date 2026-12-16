@@ -629,6 +629,42 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test (step.refusals, step.step_length, tracer.point) == (2, one(E) / 4, E[0, 1 // 4])
     end
 
+    @testset "a step that passes the split check keeps its own point and tangent, and drops its half steps'" begin
+        # The corrector settles early, so a step's point and its two half steps' point carry different errors.
+        loose = Newton(; max_iterations = 8, converged = Settled(one(E) / 10), contraction_limit = one(E) / 2)
+        check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
+        checked, unchecked = map((check, nothing)) do split_check
+            accepted(untargeted(Circle(one(E)), E[1, 0], E[0, 1]; first_step = one(E) / 2, corrector = loose, split_check)).tracer
+        end
+        @test abs(hypot(checked.point...) - 1) > 100 * eps(E)
+        @test (checked.point, checked.tangent, checked.settle_error) == (unchecked.point, unchecked.tangent, unchecked.settle_error)
+    end
+
+    @testset "the half steps of a landing end on the bound, where the step's own hyperplane lies far from it" begin
+        # From 45° the bound on `y` cuts the circle far from the hyperplane normal to the tangent.
+        check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 1000)
+        bound = Bound(2, E(9) / 10)
+        tracer = untargeted(Circle(one(E)), fill(sqrt(one(E) / 2), 2), E[-1, 1]; first_step = one(E) / 2, split_check = check)
+        (; tracer, step) = accepted(tracer, bound)
+        @test step.refusals == 0
+        @test tracer.point ≈ E[sqrt(1 - bound.value^2), bound.value] atol = 100 * tolerance
+    end
+
+    @testset "a new tangent keeps the old one's side in the turn metric, not in the step metric" begin
+        # The step metric weighs `x` 100 times `y`, so the step ends near x = -√3/2, at 150°. There the circle's tangent and
+        # the old one at 45° point to one side in the step metric, and to opposite sides in the turn metric.
+        weights = E[1 // 4, 1 // 400]
+        step = (sqrt(one(E) / 2) + sqrt(E(3)) / 2) * sqrt(sum(weights))
+        tracer = untargeted(
+            Circle(one(E)), fill(sqrt(one(E) / 2), 2), E[-1, 1];
+            first_step = step, metric = FixedWeights(weights), turn_metric = FixedWeights(E[1, 1]), orientation_check = nothing,
+        )
+        (; tracer) = accepted(tracer)
+        angle = atan(tracer.point[2], tracer.point[1])
+        @test 3 * E(pi) / 4 < angle < E(pi)
+        @test tracer.tangent ./ hypot(tracer.tangent...) ≈ [sin(angle), -cos(angle)] atol = 100 * tolerance
+    end
+
     @testset "half steps of a landing end on the bound, and the step lands" begin
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E; split_check = check); first_step = E(1) / 10))

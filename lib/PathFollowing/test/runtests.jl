@@ -604,19 +604,15 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test accepted(untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, max_refusals = 0)).step.step_length == 1
     end
 
-    @testset "a failed half step refuses before the distance sees its rejected point, and the buffers come back" begin
+    @testset "a failed half step refuses before the distance sees its rejected point, and the trace keeps its point" begin
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         corrector = Newton(; max_iterations = 8, converged = Settled(tolerance), contraction_limit = one(E) / 2, distance = BandAvoidingMove())
         banded(max_refusals) = untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, corrector, split_check = check, max_refusals)
         failure = failed_step(banded(0))
         @test isa_variant(failure, StepFailure.TooManyRefusals) && failure.last_refusal == SplitMismatch
-        tracer = banded(0)
-        tracer.work.iterate .= E[0, 1]
-        tracer.work.candidate .= E[0, 1]
-        tracer.work.previous .= E[0, 7 // 8]
         # The half predictor at y = 1/2 lies in the band, so the first half step fails.
-        tracer, refuses = PathFollowing.split_refused!!(nothing, tracer, check, zero(E), nothing, false, one(E))
-        @test (refuses, tracer.work.iterate, tracer.work.candidate, tracer.work.previous) == (true, E[0, 1], E[0, 1], E[0, 7 // 8])
+        tracer, _ = step!!(banded(0))
+        @test (tracer.steps, tracer.point, tracer.tangent) == (0, E[0, 0], E[0, 1])
         # The retries: SplitMismatch at 1, NotFiniteResidual at 1/2 (in the band), and 1/4 lies on its edge.
         (; tracer, step) = accepted(banded(60))
         @test (step.refusals, step.step_length, tracer.point) == (2, one(E) / 4, E[0, 1 // 4])
@@ -1274,6 +1270,70 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # The second evaluation, the correction's, is NaN.
         _, refusal = pinned_correction!!(unwrap(init(CurveProblem(Flaky(0, 2, false), E[0, 0], E[1, 1]), algorithm(E); first_step = E(1) / 10)), 1)
         @test refusal == NotFiniteResidual
+    end
+
+    @testset "trace!! takes step!!'s steps in one loop, on host and group storage, and each_step sees each one" begin
+        bound = Bound(2, E(9) / 10)
+        check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
+        for split_check in (nothing, check), grouped in (false, true)
+            memory = grouped ? host_memory(E) : nothing
+            place(values) = grouped ? group_vector(memory, values) : values
+            settings = algorithm(E; split_check, (grouped ? (; linear_solver = GroupLU()) : (;))...)
+            problem() = CurveProblem(Circle(one(E)), place(E[1, 0]), place(E[0, 1]))
+            tracer, corrections, points, refusals = unwrap(init(problem(), settings; first_step = E(1) / 2)), 0, Vector{E}[], Int[]
+            while group_view(memory, tracer).point[2] != bound.value
+                tracer, outcome = step!!(memory, tracer, bound)
+                corrections += unwrap(outcome).iterations
+                push!(points, collect(group_view(memory, tracer).point))
+                push!(refusals, unwrap(outcome).refusals)
+            end
+            seen, seen_refusals = Vector{E}[], Int[]
+            function watch(point, steps, step)::Bool
+                push!(seen, collect(point))
+                push!(seen_refusals, step.refusals)
+                return steps == length(seen)
+            end
+            grouped && reset_memory!(memory)
+            traced, round = PathFollowing.trace!!(problem(), settings, bound, nothing, watch; first_step = E(1) / 2, pins = false)
+            @test round.stop == PathFollowing.Landed && !PathFollowing.failed(round)
+            @test length(points) > 2 && (seen, seen_refusals) == (points, refusals)
+            @test (traced.steps, round.corrections) == (length(points), corrections)
+        end
+    end
+
+    @testset "trace!! pins one correction on the bound, halts where each_step says, and reports each failure" begin
+        settings, every = algorithm(E), PathFollowing.every_step
+        circle = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
+        bound = Bound(2, E(3) / 4)
+        traced(problem, bound, max_steps, each_step; pins) = PathFollowing.trace!!(problem, settings, bound, max_steps, each_step; first_step = E(1) / 10, pins)
+        tracer, round = traced(circle, bound, nothing, every; pins = true)
+        @test (round.stop, round.attempt.refusal, tracer.point[2]) == (PathFollowing.Pinned, NoRefusal, bound.value)
+        pinned, refusal = pinned_correction!!(first(traced(circle, bound, nothing, every; pins = false)), 2)
+        @test refusal == NoRefusal && pinned.work.iterate == tracer.work.iterate
+        # A start on the bound takes no step, with or without its tangent.
+        for pins in (false, true)
+            stop = pins ? PathFollowing.Pinned : PathFollowing.Landed
+            at_start, round = traced(circle, Bound(1, one(E)), 0, every; pins)
+            @test (round.stop, at_start.steps) == (stop, 0)
+            again, round = PathFollowing.trace!!(nothing, at_start, Bound(1, one(E)), 0, every; pins)
+            @test (round.stop, again.steps) == (stop, 0)
+        end
+        tracer, round = traced(circle, bound, nothing, (_, steps, _) -> steps < 2; pins = true)
+        @test (round.stop, tracer.steps) == (PathFollowing.Halted, 2) && !PathFollowing.failed(round)
+        @test_throws "without a failure" PathFollowing.step_failure(round)
+        # A `false` on the bound itself does not undo the landing.
+        _, round = traced(circle, bound, nothing, (point, _, _) -> point[2] != bound.value; pins = false)
+        @test round.stop == PathFollowing.Landed
+        for (problem, max_steps, failure) in (
+                (circle, 0, StepFailure.TooManySteps{E}()),
+                (circle, 2, StepFailure.TooManySteps{E}()),
+                (CurveProblem(Circle(one(E)), E[NaN, 0], E[0, 1]), nothing, StepFailure.NotFiniteStart{E}()),
+                (CurveProblem(Circle(one(E)), E[1, 0], E[1, 0]), nothing, StepFailure.SingularStart{E}()),
+            )
+            _, round = traced(problem, bound, max_steps, every; pins = true)
+            @test PathFollowing.failed(round) && PathFollowing.step_failure(round) == failure
+        end
+        @test_throws ArgumentError traced(circle, bound, -1, every; pins = false)
     end
 
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin

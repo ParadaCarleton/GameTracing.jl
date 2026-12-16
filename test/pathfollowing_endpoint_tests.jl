@@ -183,13 +183,16 @@ GameTracing.logit_ranges(wrapper::PooledGains)::Tuple{UnitRange{Int}} = (1:(wrap
     @test_throws r"do not tile" trace_endpoint(LogitGame(MisrangedGains(linear), element(2)), 2, PathFollowingSettings{element}(; max_steps = STEP_BUDGET))
 end
 
-"""PathFollowing's endpoint check (`endpoint_check!!`) of `game` at the point `[gaps; target]`, from a started tracer."""
+"""PathFollowing's endpoint check (`round_record`) of `game` at the point `[gaps; target]`, from a started tracer."""
 function landed_at(game::LogitGame, gaps::AbstractVector{E}, settings::PathFollowingSettings{E})::TraceResult{E} where {E <: Real}
     problem = GameTracing.path_problem(game.pass!!, zero(gaps))
     tracer = unwrap(GameTracing.path_init(problem, settings, GameTracing.PositivePrecision(GameTracing.AcceptAll())))
     tracer.point .= [gaps; E(game.target_precision)]
-    tracer, stop = GameTracing.endpoint_check!!(nothing, tracer, settings.endpoint_tolerance, settings.endpoint_ulps)
-    record = EndpointRecord(stop, tracer.steps, 0, tracer.step_length)
+    plan = EndpointPlan(settings, game.pass!!, problem.start, GameTracing.PositivePrecision(GameTracing.AcceptAll()))
+    # The point lies on the bound, so the trace makes the pinned correction alone.
+    bound = PathFollowing.Bound(length(tracer.point), E(game.target_precision))
+    tracer, round = PathFollowing.trace!!(nothing, tracer, bound, settings.max_steps, GameTracing.StepWatch(GameTracing.AcceptAll(), GameTracing.QuietSteps()); pins = true)
+    record = GameTracing.round_record(nothing, tracer, round, plan)
     return traced_result(record, tracer.point, tracer.work.iterate, (; label = :landed))
 end
 
@@ -366,20 +369,21 @@ end
 end
 
 """
-Warm up `landing_stop!!` from the start of `tracer`'s problem to `precision` under `plan`.
+Warm up PathFollowing's `trace!!` from the start of `tracer`'s problem to `precision` under `plan`.
 Return `(; steps, landed, bytes)` from the measured landing on the restarted tracer.
 """
 function restarted_landing(tracer::PathFollowing.Tracer{E}, plan::EndpointPlan, precision::E)::NamedTuple where {E <: Real}
     (; problem) = tracer
     first_step = GameTracing.opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
     restart()::PathFollowing.Tracer{E} = unwrap(PathFollowing.reinit!!(tracer, problem; first_step))
-    land(restarted::PathFollowing.Tracer{E})::NamedTuple = NamedTuple{(:tracer, :corrections, :outcome)}(
-        GameTracing.landing_stop!!(nothing, restarted, precision, plan.max_steps, GameTracing.AcceptAll(), GameTracing.QuietSteps()),
+    bound, watch = PathFollowing.Bound(length(problem.start), precision), GameTracing.StepWatch(GameTracing.AcceptAll(), GameTracing.QuietSteps())
+    land(restarted::PathFollowing.Tracer{E})::NamedTuple = NamedTuple{(:tracer, :round)}(
+        PathFollowing.trace!!(nothing, restarted, bound, plan.max_steps, watch; pins = false),
     )
     warmed = land(restart())
     restarted = restart()
     bytes = @allocated (measured = land(restarted))
-    landed = !is_error(warmed.outcome) && !is_error(measured.outcome) && last(measured.tracer.point) == precision
+    landed = warmed.round.stop == measured.round.stop == PathFollowing.Landed && last(measured.tracer.point) == precision
     return (; steps = measured.tracer.steps, landed, bytes)
 end
 

@@ -112,7 +112,7 @@ The controls of a trace on PathFollowing's pseudo-arclength continuation, an `En
 - `linear_solver`: the LinearSolve.jl algorithm for the bordered systems.
 - `endpoint_tolerance`, `endpoint_ulps`: `trace_endpoint`'s last Newton correction at the target must move the profile
   no more than `endpoint_tolerance` in Gambit's norm, past `endpoint_ulps` ulps of each strategy's rounding scale
-  (`LogProbabilitySettled`, `endpoint_check!!`). The defaults
+  (`LogProbabilitySettled`, `round_record`). The defaults
   are BifurcationKit's `logit_tolerance` and `settle_ulps`, so both engines bound `Traced.logit_accuracy` alike.
 
 Each setting that `nothing` can switch off takes its type from a type parameter. So the settings' type fixes the
@@ -528,7 +528,7 @@ end
 How a trace on PathFollowing ended, a Moshi sum in its element type `E`. A record holds it inline, so a device array
 holds the record (`EndpointRecord`). A variant with no field of type `E` takes it explicitly: `EndpointStop.Halted{E}()`.
 
-- `Landed(correction)`: the trace reached its target, and the endpoint check settled there (`endpoint_check!!`). Its
+- `Landed(correction)`: the trace reached its target, and the endpoint check settled there (`round_record`). Its
   `correction` is the check's move in Gambit's norm.
 - `StepFailed(failure)`: PathFollowing's `StepFailure` at the start or at a step.
 - `Halted()`: `keep_going` stopped the trace short of its target.
@@ -577,7 +577,7 @@ end
 
 What a trace of `pass!!`'s games from starts like `start = [w; λ]` needs from `settings`: the `algorithm`
 (`path_algorithm`, its corrected points judged by `accept`), the `step_metric` and `max_step` of the first step
-(`opening_step`), the step budget `max_steps`, and the endpoint check's `tolerance` and `ulps` (`endpoint_check!!`).
+(`opening_step`), the step budget `max_steps`, and the endpoint check's `tolerance` and `ulps` (`round_record`).
 It serves only games of the `ranges` (`logit_ranges`) and `width` logits of `pass!!` and `start`.
 A Fisher step metric over isbits ranges (`EqualRanges`), an isbits `accept` and `PathFollowing.GroupLU()` make it
 isbits, so a GPU kernel takes it. Its type then holds no player count, so one compile serves every count.
@@ -622,34 +622,17 @@ PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan
 end
 
 """
-`tracer`, in group `memory` or none (`nothing`), stepped to `precision` (`budgeted_step!!`), the Newton corrections of
-its accepted steps, and `Ok(nothing)` there: its steps stop at the first crossing a predictor or a corrected point
-shows. `keep_going(logits, λ)` runs at each accepted point, and its `false` short of `precision` stops the trace:
-`Err(Halted())`. A failed step gives `Err(StepFailed)`. `report` sees each accepted step (`LoggedSteps`). Use only the
-returned tracer.
-`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
+What a trace does at each accepted step (PathFollowing's `trace!!`): report it as `report` asks (`LoggedSteps`), then ask
+`keep_going(logits, λ)` whether to go on (`kept_going`).
 """
-@noinline function landing_stop!!(
-        memory::PathFollowing.TraceMemory,
-        tracer::T,
-        precision::E,
-        max_steps::Integer,
-        keep_going::Any,
-        report::Union{LoggedSteps, QuietSteps},
-    )::Tuple{T, Int, Result{Nothing, EndpointStop.Type{E}}} where {E <: Real, T <: PathFollowing.Tracer{E}}
-    viewed = Base.Fix1(PathFollowing.stored_view, memory)
-    corrections = 0
-    while last(viewed(tracer.point)) < precision
-        tracer, stepped = budgeted_step!!(memory, tracer, precision, max_steps, report)
-        # One `isa` test, as in PathFollowing's `started`.
-        step = @unwrap_or stepped (return tracer, corrections, Err(EndpointStop.StepFailed(unwrap_error(stepped))))
-        corrections += step.iterations
-        point = viewed(tracer.point)
-        if !kept_going(keep_going, point) && last(point) < precision
-            return tracer, corrections, Err(EndpointStop.Halted{E}())
-        end
-    end
-    return tracer, corrections, Ok(nothing)
+struct StepWatch{K, R <: Union{LoggedSteps, QuietSteps}}
+    keep_going::K
+    report::R
+end
+
+function (watch::StepWatch)(point::AbstractVector, steps::Integer, step::PathFollowing.AcceptedStep)::Bool
+    report_step!(watch.report, point, steps, step)
+    return kept_going(watch.keep_going, point)
 end
 
 """Whether `keep_going` lets a trace go on from the accepted point `point = [w; λ]`, from its logits."""
@@ -657,50 +640,64 @@ kept_going(keep_going::Any, point::AbstractVector)::Bool = keep_going(logits_at(
 kept_going(::AcceptAll, ::AbstractVector)::Bool = true
 
 """
-`tracer`, in group `memory` or none (`nothing`), after one more Newton correction at its point with `λ` pinned
-(PathFollowing's `pinned_correction!!`), the check of BifurcationKit's `verified_endpoint`; and how the check ended. Its
-iterate goes into `tracer.work.iterate`. A residual or Jacobian that is not finite gives `NotFiniteCheck()`, a broken
-solve `SingularCheck()`. The correction must settle under the trace's own corrector and in Gambit's norm: at most
-`tolerance` past `ulps` ulps of each strategy's rounding scale (`log_probability_corrections`). Then the check gives
-`Landed(correction)`, else `UnsettledCheck(correction)`, the correction's move in Gambit's norm.
-`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
+The `EndpointRecord` of `tracer`, in group `memory` or none (`nothing`), after PathFollowing's `trace!!` with `pins` ended in
+`round`. Short of the target it holds the failed step (`StepFailed`) or `Halted()`. At the target it checks the endpoint as
+BifurcationKit's `verified_endpoint` does, from the correction with `λ` pinned that ended the rounds. A residual or Jacobian
+that is not finite gives `NotFiniteCheck()`, a broken solve `SingularCheck()`. The correction must settle under the trace's
+own corrector and in Gambit's norm: at most `plan.tolerance` past `plan.ulps` ulps of each strategy's rounding scale
+(`log_probability_corrections`). Then the check gives `Landed(correction)`, else `UnsettledCheck(correction)`, the
+correction's move in Gambit's norm.
 """
-@noinline function endpoint_check!!(
+function round_record(
         memory::PathFollowing.TraceMemory,
-        tracer::T,
-        tolerance::E,
-        ulps::Integer,
-    )::Tuple{T, EndpointStop.Type{E}} where {E <: Real, T <: PathFollowing.Tracer{E}}
+        tracer::PathFollowing.Tracer{E},
+        round::PathFollowing.Round{E},
+        plan::EndpointPlan{<:Any, <:Any, E},
+    )::EndpointRecord{E} where {E <: Real}
+    return EndpointRecord(round_stop(memory, tracer, round, plan), tracer.steps, round.corrections, tracer.step_length)
+end
+
+"""The `EndpointStop` of `round_record`."""
+function round_stop(
+        memory::PathFollowing.TraceMemory,
+        tracer::PathFollowing.Tracer{E},
+        round::PathFollowing.Round{E},
+        plan::EndpointPlan{<:Any, <:Any, E},
+    )::EndpointStop.Type{E} where {E <: Real}
+    PathFollowing.failed(round) && return EndpointStop.StepFailed(PathFollowing.step_failure(round))
+    round.stop == PathFollowing.Halted && return EndpointStop.Halted{E}()
+    (; refusal) = round.attempt
+    refusal == PathFollowing.NotFiniteResidual && return EndpointStop.NotFiniteCheck{E}()
+    refusal == PathFollowing.SingularSystem && return EndpointStop.SingularCheck{E}()
     viewed = Base.Fix1(PathFollowing.stored_view, memory)
-    tracer, refusal = PathFollowing.pinned_correction!!(memory, tracer, length(viewed(tracer.point)))
-    refusal == PathFollowing.NotFiniteResidual && return tracer, EndpointStop.NotFiniteCheck{E}()
-    refusal == PathFollowing.SingularSystem && return tracer, EndpointStop.SingularCheck{E}()
     point, iterate, residual = viewed(tracer.point), viewed(tracer.work.iterate), viewed(tracer.work.residual)
     # `path_algorithm` checked the ranges.
     ranges = logit_ranges(tracer.problem.system!!.game.pass!!)
-    correction, excess = log_probability_corrections(point, iterate, ranges, ulps * eps(E), one(E))
+    correction, excess = log_probability_corrections(point, iterate, ranges, plan.ulps * eps(E), one(E))
     settled = tracer.algorithm.corrector.converged(point, iterate, residual)
-    settled && excess <= tolerance && return tracer, EndpointStop.Landed(correction)
-    return tracer, EndpointStop.UnsettledCheck(correction)
+    settled && excess <= plan.tolerance && return EndpointStop.Landed(correction)
+    return EndpointStop.UnsettledCheck(correction)
 end
 
 """
-`tracer`, in group `memory` or none (`nothing`), stepped to `precision` (`landing_stop!!`) under `plan`'s step budget
-and checked there under its tolerance (`endpoint_check!!`), and its `EndpointRecord`. Use only the returned tracer.
+PathFollowing's `trace!!` of `problem` to `target` under `plan`, with the endpoint's pinned correction: the tracer and the
+`Round` that ended it. `previous` lends its arrays, or is `nothing`.
+`@noinline` keeps the trace its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
 """
-function landed_record!!(
-        memory::PathFollowing.TraceMemory,
-        tracer::T,
-        precision::E,
+@noinline function plan_rounds!!(
+        problem::PathFollowing.CurveProblem,
         plan::EndpointPlan{<:Any, <:Any, E},
-        keep_going::Any,
-        report::Union{LoggedSteps, QuietSteps},
-    )::Tuple{T, EndpointRecord{E}} where {E <: Real, T <: PathFollowing.Tracer{E}}
-    tracer, corrections, landed = landing_stop!!(memory, tracer, precision, plan.max_steps, keep_going, report)
-    is_error(landed) && return tracer, EndpointRecord(unwrap_error(landed), tracer.steps, corrections, tracer.step_length)
-    tracer, stop = endpoint_check!!(memory, tracer, plan.tolerance, plan.ulps)
-    return tracer, EndpointRecord(stop, tracer.steps, corrections, tracer.step_length)
+        target::E,
+        watch::StepWatch,
+        previous::Union{Nothing, PathFollowing.Tracer{E}},
+    )::Tuple{PathFollowing.Tracer{E}, PathFollowing.Round{E}} where {E <: Real}
+    first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step)
+    bound = PathFollowing.Bound(length(problem.start), target)
+    return PathFollowing.trace!!(problem, plan.algorithm, bound, plan.max_steps, watch; first_step, pins = true, previous)
 end
+
+"""Whether `round` ended at the start, whose tracer has no tangent."""
+failed_at_start(round::PathFollowing.Round)::Bool = round.stop == PathFollowing.StartNotFinite || round.stop == PathFollowing.StartSingular
 
 """
     endpoint_record!!(game, flat, plan)
@@ -760,16 +757,13 @@ function reused_record!!(
         previous::Union{Nothing, PathFollowing.Tracer{E}},
     )::NamedTuple where {E <: Real}
     (; start) = problem
-    started = if isnothing(previous) || !(problem isa typeof(previous.problem))
-        plan_init(problem, plan)
-    else
-        PathFollowing.reinit!!(previous, problem; first_step = opening_step(problem.system!!.game, plan.step_metric, plan.max_step))
-    end
-    is_error(started) && return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.StepFailed(unwrap_error(started)), 0, 0, zero(E)), tracer = nothing)
+    reused = isnothing(previous) || !(problem isa typeof(previous.problem)) ? nothing : previous
+    tracer, round = plan_rounds!!(problem, plan, target, StepWatch(AcceptAll(), QuietSteps()), reused)
+    failed_at_start(round) &&
+        return (; point = start, iterate = start, record = EndpointRecord(EndpointStop.StepFailed(PathFollowing.step_failure(round)), 0, 0, zero(E)), tracer = nothing)
     memory = PathFollowing.group_memory(start)
-    tracer, record = landed_record!!(memory, unwrap(started), target, plan, AcceptAll(), QuietSteps())
     viewed = Base.Fix1(PathFollowing.stored_view, memory)
-    return (; point = viewed(tracer.point), iterate = viewed(tracer.work.iterate), record, tracer)
+    return (; point = viewed(tracer.point), iterate = viewed(tracer.work.iterate), record = round_record(memory, tracer, round, plan), tracer)
 end
 
 """
@@ -809,7 +803,7 @@ function traced_result(
 end
 
 """
-`tracer` advanced to `precision`, and the point of its branch there: its steps stop there (`landing_stop!!`), at the
+`tracer` advanced to `precision`, and the point of its branch there: its steps stop there (PathFollowing's `trace!!`), at the
 first crossing a predictor or a corrected point shows, each logged (`LoggedSteps`). `keep_going(logits, λ)` runs at
 each accepted point, and `false` short of `precision` fails the trace `TraceStuck` (`StoppedShort`). `context` rides on
 every failure (`traced_result`). Use only the returned tracer.
@@ -821,9 +815,11 @@ function stepped_landing!!(
         keep_going::Any,
         context::C,
     )::Tuple{T, Result{Vector{E}, TraceFailure{E, C}}} where {E <: Real, C <: NamedTuple, T <: PathFollowing.Tracer{E}}
-    tracer, corrections, landed = landing_stop!!(nothing, tracer, precision, max_steps, keep_going, LoggedSteps())
-    is_error(landed) || return tracer, Ok(copy(tracer.point))
-    record = EndpointRecord(unwrap_error(landed), tracer.steps, corrections, tracer.step_length)
+    bound = PathFollowing.Bound(length(tracer.point), precision)
+    tracer, round = PathFollowing.trace!!(nothing, tracer, bound, max_steps, StepWatch(keep_going, LoggedSteps()); pins = false)
+    round.stop == PathFollowing.Landed && return tracer, Ok(copy(tracer.point))
+    stop = round.stop == PathFollowing.Halted ? EndpointStop.Halted{E}() : EndpointStop.StepFailed(PathFollowing.step_failure(round))
+    record = EndpointRecord(stop, tracer.steps, round.corrections, tracer.step_length)
     return tracer, Err(unwrap_error(traced_result(record, tracer.point, tracer.point, context)))
 end
 
@@ -836,7 +832,7 @@ end
     engine_endpoint(game, start, pass_work, settings::PathFollowingSettings, callbacks, context)
 
 `trace_endpoint` on PathFollowing from the finite `start = [w; 0]` (`trace_start`) on `game`'s pass work `pass_work`,
-to a nonzero target: one trace whose steps stop there and whose endpoint passes one more check (`landed_record!!`),
+to a nonzero target: one trace whose steps stop there and whose endpoint passes one more check (`plan_rounds!!`),
 with `callbacks = (; keep_going, accept_corrected, redraw)`. `accept_corrected` sees converged points only (`converged`
 is `true`), and its `false` refuses the point, which shrinks the step (`PositivePrecision`). A stop short of the
 target fails `TraceStuck` for PathFollowing's `Unresolved`, `ShortStep` or `Unmoved`, `NoConvergence` for a spent
@@ -859,8 +855,8 @@ end
 
 """
 `trace_endpoint` of `problem` (`path_problem`) behind a function barrier on `plan`, whose type the step metric's
-distance picks at run time: its `StepFailure` at `start` (`plan_init`), or its landing at `target`
-(`landed_record!!`), checked. Each step is logged (`LoggedSteps`).
+distance picks at run time: its `StepFailure` at `start`, or its landing at `target`
+(`plan_rounds!!`), checked. Each step is logged (`LoggedSteps`).
 """
 function landed_endpoint(
         problem::PathFollowing.CurveProblem,
@@ -870,10 +866,9 @@ function landed_endpoint(
         keep_going::Any,
         context::C,
     )::TraceResult{E, C} where {E <: Real, C <: NamedTuple}
-    started = plan_init(problem, plan)
-    is_error(started) && return Err(TraceFailure(unwrap_error(started), start, 0, zero(E), context))
-    tracer, record = landed_record!!(nothing, unwrap(started), target, plan, keep_going, LoggedSteps())
-    return traced_result(record, tracer.point, tracer.work.iterate, context)
+    tracer, round = plan_rounds!!(problem, plan, target, StepWatch(keep_going, LoggedSteps()), nothing)
+    failed_at_start(round) && return Err(TraceFailure(PathFollowing.step_failure(round), start, 0, zero(E), context))
+    return traced_result(round_record(nothing, tracer, round, plan), tracer.point, tracer.work.iterate, context)
 end
 
 """

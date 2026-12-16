@@ -135,7 +135,7 @@ solves_not_finite(::GroupMemory)::Bool = true
 `tracer` with the storage of `home`, the same trace before its rounds. Arrays in group memory never move, but the compiler
 cannot see that through a call that returns its array. Without this, each array's place is state of a GPU's loop.
 """
-at_home(::T, tracer::T) where {T <: Tracer} = tracer
+at_home(::T, tracer::T)::T where {T <: Tracer} = tracer
 @inline function at_home(home::T, tracer::T)::T where {E <: Real, T <: Tracer{E, GroupHandle{E, 1}}}
     (; point, tangent, work) = home
     return setproperties(tracer, (; point, tangent, work))
@@ -318,8 +318,8 @@ end
 end
 
 """The distance in `E` that `check` allows between a step's point and its two half steps' point: zero without a check, which takes no half steps."""
-split_tolerance(::Nothing, ::Type{E}) where {E <: Real} = zero(E)
-split_tolerance(check::HalfStepCheck{E}, ::Type{E}) where {E <: Real} = check.tolerance
+split_tolerance(::Nothing, ::Type{E})::E where {E <: Real} = zero(E)
+split_tolerance(check::HalfStepCheck{E}, ::Type{E})::E where {E <: Real} = check.tolerance
 
 """Move to the accepted point (`accept_point!!`), and go on as `goal` says. A point that moves nowhere ends the rounds."""
 @inline function read_accepted!!(
@@ -402,7 +402,8 @@ function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T 
 end
 
 """The trace after the start's tangent, as `goal` says: ended, at the first predictor, or at the bound's pinned correction."""
-after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round, ::Any) where {T <: Tracer} = (tracer, finished(round, Started))
+after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}} =
+    (tracer, finished(round, Started))
 function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     on_bound(bound, stored_view(memory, tracer.point)) && return arrived!!(goal, memory, tracer, round, bound)
     return tracer, next_step(goal, tracer, round)
@@ -421,7 +422,8 @@ function next_step(goal::ToBound, tracer::Tracer, round::Round)::Round
 end
 
 """The trace after an accepted step, as `goal` says: ended, at the next step's predictor, or at the bound's pinned correction."""
-after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round, ::Any) where {T <: Tracer} = (tracer, finished(round, Stepped))
+after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}} =
+    (tracer, finished(round, Stepped))
 function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     point = stored_view(memory, tracer.point)
     goes_on = goal.each_step(point, tracer.steps, accepted_step(round))

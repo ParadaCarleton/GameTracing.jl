@@ -644,7 +644,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
     @testset "a failed half step refuses before the distance sees its rejected point, and the trace keeps its point" begin
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         corrector = Newton(; max_iterations = 8, converged = Settled(tolerance), contraction_limit = one(E) / 2, distance = BandAvoidingMove())
-        banded(max_refusals) = untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, corrector, split_check = check, max_refusals)
+        banded(max_refusals::Integer)::Tracer = untargeted(BandedLine(), E[0, 0], E[0, 1]; first_step = 1, corrector, split_check = check, max_refusals)
         failure = failed_step(banded(0))
         @test isa_variant(failure, StepFailure.TooManyRefusals) && failure.last_refusal == SplitMismatch
         # The half predictor at y = 1/2 lies in the band, so the first half step fails.
@@ -1361,9 +1361,9 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         check = HalfStepCheck{E}(; trigger = 0, tolerance = one(E) / 100)
         for split_check in (nothing, check), grouped in (false, true)
             memory = grouped ? host_memory(E) : nothing
-            place(values) = grouped ? group_vector(memory, values) : values
+            place(entries::AbstractVector)::AbstractVector = grouped ? group_vector(memory, entries) : entries
             settings = algorithm(E; split_check, (grouped ? (; linear_solver = GroupLU()) : (;))...)
-            problem() = CurveProblem(Circle(one(E)), place(E[1, 0]), place(E[0, 1]))
+            problem()::CurveProblem = CurveProblem(Circle(one(E)), place(E[1, 0]), place(E[0, 1]))
             tracer, corrections, points, refusals = unwrap(init(problem(), settings; first_step = E(1) / 2)), 0, Vector{E}[], Int[]
             while group_view(memory, tracer).point[2] != bound.value
                 tracer, outcome = step!!(memory, tracer, bound)
@@ -1372,7 +1372,7 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
                 push!(refusals, unwrap(outcome).refusals)
             end
             seen, seen_refusals = Vector{E}[], Int[]
-            function watch(point, steps, step)::Bool
+            function watch(point::AbstractVector, steps::Integer, step::AcceptedStep)::Bool
                 push!(seen, collect(point))
                 push!(seen_refusals, step.refusals)
                 return steps == length(seen)
@@ -1402,7 +1402,8 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         settings, every = algorithm(E), PathFollowing.every_step
         circle = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
         bound = Bound(2, E(3) / 4)
-        traced(problem, bound, max_steps, each_step; pins) = PathFollowing.trace!!(problem, settings, bound, max_steps, each_step; first_step = E(1) / 10, pins)
+        traced(problem::CurveProblem, bound::Bound, max_steps::Union{Nothing, Integer}, each_step::Any; pins::Bool)::Tuple{Tracer, PathFollowing.Round} =
+            PathFollowing.trace!!(problem, settings, bound, max_steps, each_step; first_step = E(1) / 10, pins)
         tracer, round = traced(circle, bound, nothing, every; pins = true)
         @test (round.stop, round.attempt.refusal, tracer.point[2]) == (PathFollowing.Pinned, NoRefusal, bound.value)
         pinned, refusal = pinned_correction!!(first(traced(circle, bound, nothing, every; pins = false)), 2)

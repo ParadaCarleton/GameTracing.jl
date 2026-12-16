@@ -7,7 +7,7 @@ point, or the `StepFailure` that ends the trace: a failed step's, or `TooManySte
 step around it forever. A negative budget throws an `ArgumentError`. A point on the bound lands at once. Use only the returned tracer. A tracer in group memory takes its
 `GroupMemory` first, and its copy takes entries from that memory.
 """
-function land!!(
+@noinline function land!!(
         memory::M,
         tracer::T,
         bound::Bound{E},
@@ -37,13 +37,8 @@ function stepped_to_bound!!(
         bound::Bound{E},
         max_steps::Integer,
     )::NamedTuple{(:tracer, :failed, :failure), Tuple{T, Bool, StepFailure.Type{E}}} where {M <: TraceMemory, E <: Real, V <: StoredVector{E}, T <: Tracer{E, V}}
-    check_memory(memory, tracer)
-    checked_limit(:max_steps, max_steps)
-    while !on_bound(bound, stored_view(memory, tracer.point))
-        limit_reached(max_steps, tracer.steps) && return (; tracer, failed = true, failure = StepFailure.TooManySteps{E}())
-        tracer, stepped = step!!(memory, tracer, bound)
-        is_error(stepped) && return (; tracer, failed = true, failure = unwrap_error(stepped))
-    end
+    tracer, round = trace!!(memory, tracer, bound, max_steps, every_step; pins = false)
+    step_failed(round) && return (; tracer, failed = true, failure = step_failure(round))
     return (; tracer, failed = false, failure = StepFailure.TooManySteps{E}())
 end
 

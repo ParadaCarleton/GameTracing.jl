@@ -18,7 +18,7 @@ module PathFollowing
 
 using Accessors: @reset
 using Base.Checked: checked_mul
-using ConstructionBase: getfields
+using ConstructionBase: getfields, setproperties
 using CommonSolve: CommonSolve
 using ErrorTypes: @unwrap_or, Err, Ok, Option, Result, is_error, none, some, unwrap, unwrap_error
 using Moshi.Data: @data
@@ -45,6 +45,8 @@ public stored, stored_view, StoredVector, TraceMemory
 public set_element!!
 # For a wrapper that runs a trace on whatever memory holds its start.
 public group_memory, with_scratch, group_solve!!
+# For a wrapper that runs a whole trace in one loop and reads how it ended.
+public trace!!, Round, RoundStop, step_failure, step_failed, Landed, Pinned, Halted, StartNotFinite, StartSingular
 # For wrappers that share its optional budgets.
 public checked_limit, limit_reached
 
@@ -56,6 +58,7 @@ include("workspace.jl")
 include("group.jl")
 include("linear.jl")
 include("tracer.jl")
+include("rounds.jl")
 include("landing.jl")
 
 end

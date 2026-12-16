@@ -96,7 +96,7 @@ end
 
 """
 The sign of `det([J; tᵀ])` under `check`, for `J = work.jacobian` and the tangent `t` that the bordered solve just put
-in `work.candidate`; zero without a check. Call it only from `tangent_solve!!`, which holds that solve.
+in `work.candidate`; zero without a check. Call it only in the round of that solve (`read_start!!`, `read_turn!!`).
 """
 orientation_sign!(::Any, ::Nothing, ::Workspace)::Int8 = Int8(0)
 orientation_sign!(linear::CachedSolve, ::DeterminantSign, work::Workspace)::Int8 = solved_sign!(linear, linear.cache.cacheval, work)

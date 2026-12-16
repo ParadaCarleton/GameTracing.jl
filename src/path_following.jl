@@ -611,9 +611,8 @@ end
 
 """
 PathFollowing's `init` of `problem` (`path_problem`) under `plan` (`EndpointPlan`), its first step `opening_step`'s.
-`@noinline` keeps this phase its own function in GPU kernels; inlined, IRVModel's stay kernel compiles 7 times slower.
 """
-@noinline function plan_init(
+function plan_init(
         problem::PathFollowing.CurveProblem,
         plan::EndpointPlan{<:Any, <:Any, E},
     )::Result{<:PathFollowing.Tracer{E}, PathFollowing.StepFailure.Type{E}} where {E <: Real}

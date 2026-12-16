@@ -95,6 +95,9 @@ Each round evaluates the system once and solves one bordered system, whatever th
 the only loop of a trace. So traces that a GPU runs side by side, one per thread, evaluate their systems together: one that
 needs another correction, a retry or a half step holds no other trace back. `work.iterate` and `work.row` hold the point
 and the border row of the next round.
+
+The functions a round calls are `@inline`: a call copies the whole `Tracer` in and out, which cost host traces of 3-player
+games 10%. A trace calls each from one place, so inlining repeats no code.
 """
 function run_rounds!!(
         memory::TraceMemory,
@@ -119,7 +122,7 @@ Solve a round's bordered system into `work.candidate`, and say whether it succee
 the Newton correction of `[H(x); row ⋅ (x - x̂)] = 0`, `x̂` the predictor. A pinned correction holds its coordinate, so its
 last entry is zero.
 """
-function solve_round!!(memory::TraceMemory, tracer::T, stage::RoundStage)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
+@inline function solve_round!!(memory::TraceMemory, tracer::T, stage::RoundStage)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
     work = stored_view(memory, tracer.work)
     bordered = border!!(work.bordered, work.jacobian, work.row)
     rhs = if seeks_tangent(stage)
@@ -134,7 +137,7 @@ end
 Read a round's system, whether it is `finite`, and its solve, whether it `solved`, at the round's stage. Then set the next
 round's iterate and border row. The shared stages follow the others, so traces of every stage meet there.
 """
-function read_round!!(
+@inline function read_round!!(
         memory::TraceMemory,
         tracer::T,
         round::Round{E},
@@ -168,7 +171,7 @@ function read_round!!(
 end
 
 """The unit tangent and the orientation sign at the start, or the stop that fails the trace there."""
-function read_start!!(
+@inline function read_start!!(
         memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool, bound::Union{Nothing, Bound{E}}, goal::Union{StartOnly, OneStep, ToBound},
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     finite || return tracer, finished(round, StartNotFinite)
@@ -184,7 +187,7 @@ end
 One Newton correction of the corrector `round` runs, then the tests of its converged point: for a step's own corrector its
 distance from the predictor, `bound` and `accept`. A half step that fails refuses the step as `SplitMismatch`.
 """
-function read_correction!!(
+@inline function read_correction!!(
         memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool, bound::Union{Nothing, Bound{E}},
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     (; algorithm) = tracer
@@ -225,7 +228,7 @@ end
 The tangent at the corrected point: step control's factor, the orientation sign and, at the split check's trigger, the
 first of two half steps (`half_step!!`).
 """
-function read_turn!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function read_turn!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     finite || return tracer, refuse(round, NotFiniteResidual)
     solved || return tracer, refuse(round, SingularSystem)
     (; algorithm) = tracer
@@ -245,7 +248,7 @@ end
 Keep the corrected point, its tangent and its `previous` in the split arrays, and predict half of the step along the tangent.
 The step's point is then checked from a second half step that ends on the step's own hyperplane (`HalfStepCheck`).
 """
-function half_step!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function half_step!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.split_point = stored(@into!!(viewed(tracer.work.split_point) .= viewed(tracer.work.iterate)))
     @reset tracer.work.split_tangent = stored(@into!!(viewed(tracer.work.split_tangent) .= viewed(tracer.work.candidate)))
@@ -257,7 +260,7 @@ function half_step!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T, 
 end
 
 """The tangent at the half step's point: predict along it to the step's hyperplane (`to_hyperplane!!`)."""
-function read_half_turn!!(
+@inline function read_half_turn!!(
         memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool, bound::Union{Nothing, Bound{E}},
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     finite && solved || return tracer, refuse(round, SplitMismatch)
@@ -286,7 +289,7 @@ split_tolerance(::Nothing, ::Type{E}) where {E <: Real} = zero(E)
 split_tolerance(check::HalfStepCheck{E}, ::Type{E}) where {E <: Real} = check.tolerance
 
 """Move to the accepted point (`accept_point!!`), and go on as `goal` says. A point that moves nowhere ends the rounds."""
-function read_accepted!!(
+@inline function read_accepted!!(
         memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}}, goal::Union{StartOnly, OneStep, ToBound},
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
@@ -298,7 +301,7 @@ function read_accepted!!(
 end
 
 """Shrink the predictor of a refused attempt, cut or not, or end the rounds: past `max_refusals`, or at no shorter a step."""
-function retry(tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function retry(tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     (; algorithm) = tracer
     (; refusals, taken, attempt) = round
     @reset round.refusals = refusals + 1
@@ -312,7 +315,7 @@ function retry(tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real,
 end
 
 """Predict `tracer.step_length` along the tangent, cut at `bound`, or end the rounds at a predictor too short to take."""
-function predict!!(memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function predict!!(memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     (; algorithm) = tracer
     viewed = Base.Fix1(stored_view, memory)
     point, tangent = viewed(tracer.point), viewed(tracer.tangent)
@@ -344,7 +347,7 @@ function tangent_row!!(memory::TraceMemory, tracer::T, previous::AbstractVector{
 end
 
 """The pinned correction's iterate, `point + Δ`, or its refusal in `round.attempt`. Where `H` is exactly zero, the point stays."""
-function read_pin!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function read_pin!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     pinned(refusal::Refusal) = finished(setproperties(round, (; attempt = refused(E, refusal))), Pinned)
     finite || return tracer, pinned(NotFiniteResidual)

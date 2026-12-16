@@ -250,7 +250,7 @@ end
 `tracer` with `H` and its Jacobian at `point` in its work arrays (`CurveProblem`'s `system!!`), and whether both are
 finite. A system that returns arrays of other types than it got throws an `ArgumentError`.
 """
-function evaluate!!(memory::TraceMemory, tracer::T, point::AbstractVector)::Tuple{T, Bool} where {T <: Tracer}
+@inline function evaluate!!(memory::TraceMemory, tracer::T, point::AbstractVector)::Tuple{T, Bool} where {T <: Tracer}
     given_residual, given_jacobian = stored_view(memory, tracer.work.residual), stored_view(memory, tracer.work.jacobian)
     residual, jacobian = tracer.problem.system!!(given_residual, given_jacobian, point)
     # Folded away when the types match, as they must for the tracer to keep its type.
@@ -341,7 +341,7 @@ end
 Cut the predictor where its line from the point meets `bound`, and border the corrector's system with the bound's
 coordinate. The cut predictor's length in the step metric.
 """
-function cut_predictor!!(memory::TraceMemory, tracer::T, bound::Bound{E})::Tuple{T, E} where {E <: Real, T <: Tracer{E}}
+@inline function cut_predictor!!(memory::TraceMemory, tracer::T, bound::Bound{E})::Tuple{T, E} where {E <: Real, T <: Tracer{E}}
     (; coordinate, value) = bound
     viewed = Base.Fix1(stored_view, memory)
     point, tangent = viewed(tracer.point), viewed(tracer.tangent)
@@ -463,7 +463,7 @@ function correction_length(::TraceMemory, distance::Any, ::Tracer{E}, from::Abst
 end
 
 """Solve `bordered \\ rhs`, both as stored (`stored`), into `work.candidate`; whether it succeeded with a finite solution."""
-function bordered_solve!!(memory::TraceMemory, tracer::T, bordered::StoredMatrix, rhs::StoredVector)::Tuple{T, Bool} where {T <: Tracer}
+@inline function bordered_solve!!(memory::TraceMemory, tracer::T, bordered::StoredMatrix, rhs::StoredVector)::Tuple{T, Bool} where {T <: Tracer}
     viewed = Base.Fix1(stored_view, memory)
     linear, candidate, solved = linear_solve!!(tracer.linear, viewed(bordered), viewed(rhs), viewed(tracer.work.candidate))
     @reset tracer.linear = linear
@@ -505,7 +505,7 @@ end
 Move `tracer` to `attempt`'s corrected point with the new tangent and orientation, freeze both metrics there and size
 the next step from the predictor's length `taken`.
 """
-function accept_point!!(memory::TraceMemory, tracer::T, attempt::Attempt{E}, taken::E)::T where {E <: Real, T <: Tracer{E}}
+@inline function accept_point!!(memory::TraceMemory, tracer::T, attempt::Attempt{E}, taken::E)::T where {E <: Real, T <: Tracer{E}}
     (; max_step_growth, max_step) = tracer.algorithm.step_control
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.point = stored(@into!!(viewed(tracer.point) .= viewed(tracer.work.iterate)))

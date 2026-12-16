@@ -485,6 +485,17 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test failure.last_refusal == NotConverged
     end
 
+    @testset "a step's contraction is its second correction over its first, however many follow" begin
+        # From (1, 0) up the circle by `height`, Newton moves x alone: from 1 to 1 - height² / 2, then by height⁴ / 8x.
+        height = one(E) / 2
+        (; step) = accepted(untargeted(Circle(one(E)), E[1, 0], E[0, 1]; first_step = height))
+        first_correction = height^2 / 2
+        second_correction = height^4 / (8 * (1 - first_correction))
+        @test step.iterations >= 3
+        @test step.first_correction ≈ first_correction
+        @test step.contraction ≈ second_correction / first_correction rtol = 100 * eps(E)
+    end
+
     @testset "a tiny contraction limit refuses as diverging" begin
         settings = algorithm(E; corrector = Newton(; max_iterations = 8, converged = never, contraction_limit = eps(E)), max_refusals = 0)
         failure = unwrap_error(traced(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), settings, 1; first_step = E(1) / 10))

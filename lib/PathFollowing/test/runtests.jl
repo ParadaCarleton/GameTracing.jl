@@ -1396,6 +1396,17 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         )
     end
 
+    @testset "trace!! checks the step budget before it resets a previous tracer" begin
+        problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
+        settings, first_step = algorithm(E), one(E) / 10
+        previous = accepted(unwrap(init(problem, settings; first_step))).tracer
+        point, tangent = copy(previous.point), copy(previous.tangent)
+        @test_throws ArgumentError PathFollowing.trace!!(
+            problem, settings, Bound(2, one(E) / 2), -1, PathFollowing.every_step; pins = false, first_step, previous,
+        )
+        @test previous.point == point && previous.tangent == tangent
+    end
+
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin
         bound = Bound(2, E(3) / 4)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))

@@ -239,8 +239,10 @@ function at_start!!(memory::TraceMemory, tracer::T)::T where {T <: Tracer}
     return tangent_row!!(memory, tracer, viewed(tracer.problem.direction))
 end
 
-"""`tracer` (`unstarted`) with its unit tangent at its start, where its metrics froze, or the `StepFailure` there."""
-function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}} where {E <: Real, T <: Tracer{E}}
+"""`tracer` (`unstarted`) with its unit tangent at its start, where its metrics froze, or the `StepFailure` there.
+`@noinline`, as `step!!` and `land!!` are: inlined, Julia 1.14 cannot compile a kernel that tests their result twice.
+"""
+@noinline function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}} where {E <: Real, T <: Tracer{E}}
     tracer, round = run_rounds!!(memory, tracer, Round{E}(Starting), nothing, StartOnly())
     failed(round) && return Err(step_failure(round))
     return Ok(tracer)
@@ -287,7 +289,7 @@ point, and so does the `min_step` floor (`ShortStep`). A retry no shorter than t
 the bound.
 A tracer in group memory takes its `GroupMemory` first; any other takes none.
 """
-function step!!(
+@noinline function step!!(
         memory::TraceMemory,
         tracer::T,
         bound::Union{Nothing, Bound{E}} = nothing,

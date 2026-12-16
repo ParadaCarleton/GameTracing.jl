@@ -7,7 +7,7 @@ point, or the `StepFailure` that ends the trace: a failed step's, or `TooManySte
 step around it forever. A negative budget throws an `ArgumentError`. A point on the bound lands at once. Use only the returned tracer. A tracer in group memory takes its
 `GroupMemory` first, and its copy takes entries from that memory.
 """
-function land!!(
+@noinline function land!!(
         memory::M,
         tracer::T,
         bound::Bound{E},

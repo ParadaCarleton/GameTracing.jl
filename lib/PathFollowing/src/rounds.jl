@@ -106,6 +106,7 @@ function run_rounds!!(
         bound::Union{Nothing, Bound{E}},
         goal::Union{StartOnly, OneStep, ToBound},
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+    home = tracer
     while round.stage != Finished
         tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
         solved = false
@@ -113,8 +114,19 @@ function run_rounds!!(
             tracer, solved = solve_round!!(memory, tracer, round.stage)
         end
         tracer, round = read_round!!(memory, tracer, round, finite, solved, bound, goal)
+        tracer = at_home(home, tracer)
     end
     return tracer, round
+end
+
+"""
+`tracer` with the storage of `home`, the same trace before its rounds. Arrays in group memory never move, but the compiler
+cannot see that through a call that returns its array. Without this, each array's place is state of a GPU's loop.
+"""
+at_home(::T, tracer::T) where {T <: Tracer} = tracer
+@inline function at_home(home::T, tracer::T)::T where {E <: Real, T <: Tracer{E, GroupHandle{E, 1}}}
+    (; point, tangent, metric, turn_metric, work) = home
+    return setproperties(tracer, (; point, tangent, metric, turn_metric, work))
 end
 
 """
@@ -424,8 +436,9 @@ Run a started `tracer` to `bound` in one loop (`run_rounds!!`), and say how it e
 (`failed`, `step_failure`). `corrections` counts the accepted steps' corrector iterations. A point on the bound ends at once.
 `each_step(point, steps, accepted)` sees each accepted point, and its `false` short of the bound halts the trace.
 `max_steps` counts the steps since `init`, and `nothing` sets no budget. Use only the returned tracer.
+`F` makes Julia specialize on `each_step`: it does not for a function that a method only passes on.
 """
-function trace!!(memory::TraceMemory, tracer::T, bound::Bound{E}, max_steps::Union{Nothing, Integer}, each_step::Any; pins::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+function trace!!(memory::TraceMemory, tracer::T, bound::Bound{E}, max_steps::Union{Nothing, Integer}, each_step::F; pins::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}, F}
     check_memory(memory, tracer)
     goal = ToBound(each_step, checked_limit(:max_steps, max_steps), pins)
     tracer, round = after_start!!(goal, memory, tracer, Round{E}(Starting), bound)
@@ -447,11 +460,11 @@ function trace!!(
         algorithm::PseudoArclength,
         bound::Bound{E},
         max_steps::Union{Nothing, Integer},
-        each_step::Any;
+        each_step::F;
         first_step::Real,
         pins::Bool,
         previous::Union{Nothing, Tracer{E}} = nothing,
-    )::Tuple{Tracer{E}, Round{E}} where {S, E <: Real, V <: AbstractVector{E}}
+    )::Tuple{Tracer{E}, Round{E}} where {S, E <: Real, V <: AbstractVector{E}, F}
     tracer = isnothing(previous) ? unstarted(problem, algorithm; first_step) : unstarted!!(previous, problem; first_step)
     goal = ToBound(each_step, checked_limit(:max_steps, max_steps), pins)
     return run_rounds!!(group_memory(problem.start), tracer, Round{E}(Starting), bound, goal)

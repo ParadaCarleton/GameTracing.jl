@@ -86,13 +86,11 @@ function Base.IndexStyle(::Type{A})::IndexLinear where {A <: GroupArray}
 end
 
 Base.@propagate_inbounds function Base.getindex(array::GroupArray{E}, index::Int)::E where {E <: Real}
-    @boundscheck checkbounds(array, index)
     return array.memory.floats[array.handle.offset + index]
 end
 
 """Write `entry` at linear `index` of `array` from this lane alone; callers split the entries over lanes between barriers."""
 Base.@propagate_inbounds function store!(array::GroupArray, entry::Real, index::Int)::Nothing
-    @boundscheck checkbounds(array, index)
     array.memory.floats[array.handle.offset + index] = entry
     return nothing
 end

@@ -327,13 +327,13 @@ end
 
 """Whether `point` lies on `bound`; never without one."""
 on_bound(::Nothing, ::AbstractVector)::Bool = false
-function on_bound(bound::Bound{E}, point::AbstractVector{E})::Bool where {E <: Real}
+@inline function on_bound(bound::Bound{E}, point::AbstractVector{E})::Bool where {E <: Real}
     return element(point, bound.coordinate) == bound.value
 end
 
 """Whether `to` lies on `bound` or on its other side from `from`; never without one."""
 reaches(::Nothing, ::AbstractVector, ::AbstractVector)::Bool = false
-function reaches(bound::Bound{E}, from::AbstractVector{E}, to::AbstractVector{E})::Bool where {E <: Real}
+@inline function reaches(bound::Bound{E}, from::AbstractVector{E}, to::AbstractVector{E})::Bool where {E <: Real}
     (; coordinate, value) = bound
     reached = element(to, coordinate)
     return signbit(element(from, coordinate) - value) != signbit(reached - value) || reached == value
@@ -360,11 +360,11 @@ end
 After a correction against `bound`: a landing (`lands`) keeps the bound's value exactly; else whether the corrected
 point went past the bound.
 """
-function past_bound!!(::TraceMemory, tracer::T, ::Nothing, ::Bool)::Tuple{T, Bool} where {T <: Tracer}
+@inline function past_bound!!(::TraceMemory, tracer::T, ::Nothing, ::Bool)::Tuple{T, Bool} where {T <: Tracer}
     return tracer, false
 end
 
-function past_bound!!(memory::TraceMemory, tracer::T, bound::Bound{E}, lands::Bool)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
+@inline function past_bound!!(memory::TraceMemory, tracer::T, bound::Bound{E}, lands::Bool)::Tuple{T, Bool} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     if lands
         # The bordered row holds the coordinate at the value; this drops the solves' rounding.
@@ -385,7 +385,7 @@ end
 Predict along `work.candidate` from `work.iterate` to a step's hyperplane, and border with its normal: through the
 predictor `taken` long and normal to the tangent, or the coordinate of a `Bound` the step lands on, at its value.
 """
-function to_hyperplane!!(memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T where {E <: Real, T <: Tracer{E}}
+@inline function to_hyperplane!!(memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     point, tangent, metric = viewed(tracer.point), viewed(tracer.tangent), viewed(tracer.metric)
     iterate, candidate = viewed(tracer.work.iterate), viewed(tracer.work.candidate)
@@ -396,7 +396,7 @@ function to_hyperplane!!(memory::TraceMemory, tracer::T, ::Nothing, taken::E)::T
     return tracer
 end
 
-function to_hyperplane!!(memory::TraceMemory, tracer::T, bound::Bound{E}, ::E)::T where {E <: Real, T <: Tracer{E}}
+@inline function to_hyperplane!!(memory::TraceMemory, tracer::T, bound::Bound{E}, ::E)::T where {E <: Real, T <: Tracer{E}}
     (; coordinate, value) = bound
     viewed = Base.Fix1(stored_view, memory)
     iterate, candidate = viewed(tracer.work.iterate), viewed(tracer.work.candidate)
@@ -446,7 +446,7 @@ metric, by more than the corrector's noise. The noise is the move, in Newton's `
 the start and of the point (`settle_error`). A NaN move is far.
 A move that `distance` measures as zero passes, by intent: in GameTracing such a move leaves every strategy unchanged.
 """
-function far_from_predictor(memory::TraceMemory, tracer::Tracer{E}, taken::E)::Bool where {E <: Real}
+@inline function far_from_predictor(memory::TraceMemory, tracer::Tracer{E}, taken::E)::Bool where {E <: Real}
     (; algorithm) = tracer
     viewed = Base.Fix1(stored_view, memory)
     predicted, iterate = viewed(tracer.work.predicted), viewed(tracer.work.iterate)
@@ -456,11 +456,11 @@ function far_from_predictor(memory::TraceMemory, tracer::Tracer{E}, taken::E)::B
 end
 
 """A correction's length from `from` to `to`: `tracer`'s step metric norm, or the corrector's own `distance`."""
-function correction_length(memory::TraceMemory, ::MetricDistance, tracer::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
+@inline function correction_length(memory::TraceMemory, ::MetricDistance, tracer::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
     return metric_distance(stored_view(memory, tracer.metric), stored_view(memory, tracer.work.scratch), from, to)
 end
 
-function correction_length(::TraceMemory, distance::Any, ::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
+@inline function correction_length(::TraceMemory, distance::Any, ::Tracer{E}, from::AbstractVector{E}, to::AbstractVector{E})::E where {E <: Real}
     return E(distance(from, to))
 end
 
@@ -478,7 +478,7 @@ Whether `predicted` moves no coordinate of `point` by more than `ulps` ulps of i
 `|Δxᵢ| ≤ ulps · eps · |xᵢ|`, so coordinates of different scales each count, and any move of a zero coordinate
 resolves.
 """
-function unresolved(point::AbstractVector{E}, predicted::AbstractVector{E}, ulps::Integer)::Bool where {E <: Real}
+@inline function unresolved(point::AbstractVector{E}, predicted::AbstractVector{E}, ulps::Integer)::Bool where {E <: Real}
     tolerance = ulps * eps(E)
     # A NaN move counts as resolved, as the comparison is false for it.
     within = elementwise((from, to) -> abs(to - from) <= tolerance * abs(from), point, predicted)
@@ -486,7 +486,7 @@ function unresolved(point::AbstractVector{E}, predicted::AbstractVector{E}, ulps
 end
 
 """Allgower and Georg's step factor `f` (`StepControl`); a NaN measurement drops its term."""
-function step_factor(control::StepControl{E}, contraction::E, first_correction::E, turn::E)::E where {E <: Real}
+@inline function step_factor(control::StepControl{E}, contraction::E, first_correction::E, turn::E)::E where {E <: Real}
     corrector_term = max(
         sqrt(factor_term(control.target_contraction, contraction)),
         sqrt(factor_term(control.target_correction, first_correction)),

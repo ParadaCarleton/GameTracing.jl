@@ -54,12 +54,12 @@ end
 finished(round::Round, stop::RoundStop)::Round = setproperties(round, (; stage = Finished, stop))
 
 """`round` with its attempt refused for `refusal`, and the step `factor` its measurements gave (zero for none)."""
-function refuse(round::Round{E}, refusal::Refusal, factor::E = zero(E))::Round{E} where {E <: Real}
+@inline function refuse(round::Round{E}, refusal::Refusal, factor::E = zero(E))::Round{E} where {E <: Real}
     return setproperties(round, (; stage = Refused, attempt = refused(E, refusal, factor), last_refusal = refusal))
 end
 
 """`round` at the corrector `stage`, before its first correction."""
-function correcting(round::Round{E}, stage::RoundStage)::Round{E} where {E <: Real}
+@inline function correcting(round::Round{E}, stage::RoundStage)::Round{E} where {E <: Real}
     return setproperties(round, (; stage, iteration = 0, before = E(NaN32), first_correction = E(NaN32), contraction = E(NaN32)))
 end
 
@@ -291,7 +291,7 @@ end
 The split check's verdict: the second half step must reach the corrected point within the check's tolerance, in `Newton`'s
 `distance`. The corrected point, its tangent and its `previous` come back to their work arrays.
 """
-function read_split!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function read_split!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     (; corrector, split_check) = tracer.algorithm
     viewed = Base.Fix1(stored_view, memory)
     # Negated so a NaN distance refuses.
@@ -352,14 +352,14 @@ end
 end
 
 """`tracer` with the predictor as the next round's iterate."""
-function from_predictor!!(memory::TraceMemory, tracer::T)::T where {T <: Tracer}
+@inline function from_predictor!!(memory::TraceMemory, tracer::T)::T where {T <: Tracer}
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.work.predicted)))
     return tracer
 end
 
 """`tracer` with the border row of a tangent near `previous`: `M previous` with `M` the turn metric, so `⟨t, previous⟩` is one, positive."""
-function tangent_row!!(memory::TraceMemory, tracer::T, previous::AbstractVector{E})::T where {E <: Real, T <: Tracer{E}}
+@inline function tangent_row!!(memory::TraceMemory, tracer::T, previous::AbstractVector{E})::T where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.row = stored(metric_apply!!(viewed(tracer.work.row), viewed(tracer.turn_metric), previous))
     return tracer
@@ -377,7 +377,7 @@ end
 end
 
 """`tracer` ready for a round at `Pinning`: its point as the iterate, the unit vector along `coordinate` as the border row."""
-function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T <: Tracer}
+@inline function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T <: Tracer}
     viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.point)))
     @reset tracer.work.row = stored(unit!!(viewed(tracer.work.row), coordinate))
@@ -386,26 +386,26 @@ end
 
 """The trace after the start's tangent, as `goal` says: ended, at the first predictor, or at the bound's pinned correction."""
 after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round, ::Any) where {T <: Tracer} = (tracer, finished(round, Started))
-function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     on_bound(bound, stored_view(memory, tracer.point)) && return arrived!!(goal, memory, tracer, round, bound)
     return tracer, next_step(goal, tracer, round)
 end
 
 """The trace on its bound: ended, or at the pinned correction there."""
-function arrived!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function arrived!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     goal.pins || return tracer, finished(round, Landed)
     return pin!!(memory, tracer, bound.coordinate), setproperties(round, (; stage = Pinning))
 end
 
 """`round` before a new step, or ended once `goal`'s step budget is spent."""
-function next_step(goal::ToBound, tracer::Tracer, round::Round)::Round
+@inline function next_step(goal::ToBound, tracer::Tracer, round::Round)::Round
     limit_reached(goal.max_steps, tracer.steps) && return finished(round, StepsSpent)
     return setproperties(round, (; stage = Predicting, refusals = 0, last_refusal = NoRefusal))
 end
 
 """The trace after an accepted step, as `goal` says: ended, at the next step's predictor, or at the bound's pinned correction."""
 after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round, ::Any) where {T <: Tracer} = (tracer, finished(round, Stepped))
-function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     point = stored_view(memory, tracer.point)
     goes_on = goal.each_step(point, tracer.steps, accepted_step(round))
     on_bound(bound, point) && return arrived!!(goal, memory, tracer, round, bound)
@@ -413,7 +413,7 @@ function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Roun
 end
 
 """The `AcceptedStep` of `round`'s accepted attempt."""
-function accepted_step(round::Round{E})::AcceptedStep{E} where {E <: Real}
+@inline function accepted_step(round::Round{E})::AcceptedStep{E} where {E <: Real}
     (; attempt, taken, refusals) = round
     return AcceptedStep(taken, attempt.iterations, refusals, attempt.contraction, attempt.first_correction, attempt.turn)
 end

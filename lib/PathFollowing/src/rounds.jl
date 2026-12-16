@@ -110,7 +110,7 @@ function run_rounds!!(
     while round.stage != Finished
         tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
         solved = false
-        if finite
+        if solves_anyway(memory) || finite
             tracer, solved = solve_round!!(memory, tracer, round.stage)
         end
         tracer, round = read_round!!(memory, tracer, round, finite, solved, bound, goal)
@@ -118,6 +118,13 @@ function run_rounds!!(
     end
     return tracer, round
 end
+
+"""
+Whether a round solves a system that is not finite too: on a GPU every lane then takes the same path to the solve. A host's
+linear solver may throw on such a system.
+"""
+solves_anyway(::Nothing)::Bool = false
+solves_anyway(::GroupMemory)::Bool = true
 
 """
 `tracer` with the storage of `home`, the same trace before its rounds. Arrays in group memory never move, but the compiler

@@ -483,6 +483,8 @@ function trace!!(
         pins::Bool,
         previous::Union{Nothing, Tracer{E}} = nothing,
     )::Tuple{Tracer{E}, Round{E}} where {S, E <: Real, V <: AbstractVector{E}, F}
+    isnothing(previous) || previous.algorithm === algorithm ||
+        throw(ArgumentError("the previous tracer uses another algorithm"))
     tracer = isnothing(previous) ? unstarted(problem, algorithm; first_step) : unstarted!!(previous, problem; first_step)
     goal = ToBound(each_step, checked_limit(:max_steps, max_steps), pins)
     return run_rounds!!(group_memory(problem.start), tracer, Round{E}(Starting), bound, goal)

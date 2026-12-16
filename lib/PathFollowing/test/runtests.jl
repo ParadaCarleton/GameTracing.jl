@@ -1386,6 +1386,16 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         @test_throws ArgumentError traced(circle, bound, -1, every; pins = false)
     end
 
+    @testset "trace!! rejects a restart under a different algorithm" begin
+        problem = CurveProblem(Circle(one(E)), E[1, 0], E[0, 1])
+        first_step = one(E) / 10
+        previous = unwrap(init(problem, algorithm(E); first_step))
+        other = algorithm(E; metric = FixedWeights(E[1, 4]))
+        @test_throws "previous tracer uses another algorithm" PathFollowing.trace!!(
+            problem, other, Bound(2, one(E) / 2), 0, PathFollowing.every_step; pins = false, first_step, previous,
+        )
+    end
+
     @testset "land!! fails TooManySteps past its budget, and a failed step with that step's StepFailure" begin
         bound = Bound(2, E(3) / 4)
         tracer = unwrap(init(CurveProblem(Circle(one(E)), E[1, 0], E[0, 1]), algorithm(E); first_step = E(1) / 10))

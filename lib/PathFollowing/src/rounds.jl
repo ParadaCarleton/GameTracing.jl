@@ -137,8 +137,8 @@ cannot see that through a call that returns its array. Without this, each array'
 """
 at_home(::T, tracer::T) where {T <: Tracer} = tracer
 @inline function at_home(home::T, tracer::T)::T where {E <: Real, T <: Tracer{E, GroupHandle{E, 1}}}
-    (; point, tangent, metric, turn_metric, work) = home
-    return setproperties(tracer, (; point, tangent, metric, turn_metric, work))
+    (; point, tangent, work) = home
+    return setproperties(tracer, (; point, tangent, work))
 end
 
 """

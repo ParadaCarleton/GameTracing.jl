@@ -162,6 +162,29 @@ end
 """A LinearSolve callback that throws on singular systems."""
 strict_solve(matrix::AbstractMatrix, rhs::AbstractVector, ::Any...)::AbstractVector = matrix \ rhs
 
+"""A metric whose frozen state is a scalar weight."""
+struct PointScale <: Metric end
+
+struct FrozenScale{E <: Real}
+    scale::E
+end
+
+function PathFollowing.frozen_metric(::PointScale, point::AbstractVector{E})::FrozenScale{E} where {E <: Real}
+    return FrozenScale(one(E) + abs(last(point)))
+end
+
+function PathFollowing.freeze_metric!!(::FrozenScale{E}, point::AbstractVector{E})::FrozenScale{E} where {E <: Real}
+    return frozen_metric(PointScale(), point)
+end
+
+function PathFollowing.metric_inner(frozen::FrozenScale{E}, left::AbstractVector{E}, right::AbstractVector{E})::E where {E <: Real}
+    return frozen.scale * LinearAlgebra.dot(left, right)
+end
+
+function PathFollowing.metric_apply!!(out::V, frozen::FrozenScale{E}, vector::AbstractVector{E})::V where {E <: Real, V <: AbstractVector{E}}
+    return @into!! out .= frozen.scale .* vector
+end
+
 """
 The tracer and its `AcceptedStep` after a half step up the unit circle from `(1, 0)`, with no step-control targets, its
 corrector settling at `settle`.
@@ -1360,6 +1383,19 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
             @test length(points) > 2 && (seen, seen_refusals) == (points, refusals)
             @test (traced.steps, round.corrections) == (length(points), corrections)
         end
+    end
+
+    @testset "a group round preserves new scalar state in both frozen metrics" begin
+        memory = host_memory(E)
+        problem = CurveProblem(Circle(one(E)), group_vector(memory, E[1, 0]), group_vector(memory, E[0, 1]))
+        settings = algorithm(E; metric = PointScale(), linear_solver = GroupLU())
+        first_step = E(1) / 10
+        previous = unwrap(init(problem, settings; first_step))
+        tracer, outcome = step!!(memory, previous)
+        @test !is_error(outcome)
+        expected = frozen_metric(PointScale(), group_view(memory, tracer).point).scale
+        @test expected > one(E)
+        @test tracer.metric.scale ≈ expected && tracer.turn_metric.scale ≈ expected
     end
 
     @testset "trace!! pins one correction on the bound, halts where each_step says, and reports each failure" begin

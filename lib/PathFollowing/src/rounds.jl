@@ -14,7 +14,8 @@ What a trace does with a round's system and bordered solve (`read_round!!`).
 
 """
 Why a run of rounds ended (`Round`): `Landed` on the bound, `Pinned` by a pinned correction, or `Halted` short of the
-bound by the caller's `each_step`. The other stops are failures, which `step_failure` gives as a `StepFailure`. A plain number, as a GPU loop cannot carry a Moshi sum.
+bound by the caller's `each_step`. The other stops are failures, which `step_failure` gives as a `StepFailure`. A plain
+number, as a GPU loop cannot carry a Moshi sum.
 """
 @enum RoundStop::Int8 Running Landed Pinned Halted StartNotFinite StartSingular StepsSpent PredictorUnresolved PredictorShort PointUnmoved RefusalsSpent
 

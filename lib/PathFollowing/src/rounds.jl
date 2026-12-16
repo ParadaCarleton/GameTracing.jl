@@ -183,6 +183,9 @@ round's iterate and border row. The shared stages follow the others, so traces o
         tracer, round = read_accepted!!(memory, tracer, round, bound, goal)
     end
     if round.stage == Refused
+        if stage == HalfCorrecting || stage == HalfTurning || stage == Closing
+            tracer = restore_split!!(memory, tracer)
+        end
         tracer, round = retry(tracer, round)
     end
     if round.stage == Predicting
@@ -299,10 +302,16 @@ function read_split!!(memory::TraceMemory, tracer::T, round::Round{E})::Tuple{T,
     # Negated so a NaN distance refuses.
     reached = correction_length(memory, corrector.distance, tracer, viewed(tracer.work.iterate), viewed(tracer.work.split_point)) <= split_tolerance(split_check, E)
     reached || return tracer, refuse(round, SplitMismatch)
+    return restore_split!!(memory, tracer), setproperties(round, (; stage = Accepted))
+end
+
+"""Restore the full step's point, tangent and previous iterate after checking the half steps."""
+@inline function restore_split!!(memory::TraceMemory, tracer::T)::T where {T <: Tracer}
+    viewed = Base.Fix1(stored_view, memory)
     @reset tracer.work.iterate = stored(@into!!(viewed(tracer.work.iterate) .= viewed(tracer.work.split_point)))
     @reset tracer.work.candidate = stored(@into!!(viewed(tracer.work.candidate) .= viewed(tracer.work.split_tangent)))
     @reset tracer.work.previous = stored(@into!!(viewed(tracer.work.previous) .= viewed(tracer.work.split_previous)))
-    return tracer, setproperties(round, (; stage = Accepted))
+    return tracer
 end
 
 """The distance in `E` that `check` allows between a step's point and its two half steps' point: zero without a check, which takes no half steps."""

@@ -624,6 +624,9 @@ all(in(("Float32", "Float64", "BigFloat")), ARGS) || error(lazy"test_args name F
         # The half predictor at y = 1/2 lies in the band, so the first half step fails.
         tracer, _ = step!!(banded(0))
         @test (tracer.steps, tracer.point, tracer.tangent) == (0, E[0, 0], E[0, 1])
+        @test tracer.work.iterate == E[0, 1]
+        @test tracer.work.candidate == E[0, 1]
+        @test tracer.work.previous == E[0, 1]
         # The retries: SplitMismatch at 1, NotFiniteResidual at 1/2 (in the band), and 1/4 lies on its edge.
         (; tracer, step) = accepted(banded(60))
         @test (step.refusals, step.step_length, tracer.point) == (2, one(E) / 4, E[0, 1 // 4])

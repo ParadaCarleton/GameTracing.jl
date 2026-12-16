@@ -13,11 +13,10 @@ What a trace does with a round's system and bordered solve (`read_round!!`).
 @enum RoundStage::Int8 Starting Correcting Turning HalfCorrecting HalfTurning Closing Pinning Finished Accepted Refused Predicting
 
 """
-Why a run of rounds ended (`Round`): `Started` with a tangent at the start, `Stepped` by one accepted step, `Landed` on
-the bound, `Pinned` by a pinned correction there, or `Halted` short of the bound by the caller's `each_step`. The other
-stops are failures, which `step_failure` gives as a `StepFailure`. A plain number, as a GPU loop cannot carry a Moshi sum.
+Why a run of rounds ended (`Round`): `Landed` on the bound, `Pinned` by a pinned correction, or `Halted` short of the
+bound by the caller's `each_step`. The other stops are failures, which `step_failure` gives as a `StepFailure`. A plain number, as a GPU loop cannot carry a Moshi sum.
 """
-@enum RoundStop::Int8 Running Started Stepped Landed Pinned Halted StartNotFinite StartSingular StepsSpent PredictorUnresolved PredictorShort PointUnmoved RefusalsSpent
+@enum RoundStop::Int8 Running Landed Pinned Halted StartNotFinite StartSingular StepsSpent PredictorUnresolved PredictorShort PointUnmoved RefusalsSpent
 
 """
 Where a trace stands between two rounds.
@@ -69,12 +68,6 @@ seeks_tangent(stage::RoundStage)::Bool = stage == Starting || stage == Turning |
 """Whether a round at `stage` reads a Newton correction of a step."""
 seeks_correction(stage::RoundStage)::Bool = stage == Correcting || stage == HalfCorrecting || stage == Closing
 
-"""End the rounds once the start has its tangent (`init`)."""
-struct StartOnly end
-
-"""End the rounds at the first accepted step (`step!!`)."""
-struct OneStep end
-
 """
 Step until the point lies on the bound, or `max_steps` accepted steps since `init` are spent (`nothing`: no budget).
 `each_step(point, steps, accepted)` sees each accepted point, the steps so far and the `AcceptedStep`; its `false` short of
@@ -90,11 +83,12 @@ end
 every_step(::AbstractVector, ::Integer, ::AcceptedStep)::Bool = true
 
 """
-Run `tracer`'s rounds from `round` until one ends them, toward `bound` and under `goal` (`StartOnly`, `OneStep`, `ToBound`).
+Run `tracer`'s rounds from `round` until one ends them, toward `bound` and under `goal`.
 Each round evaluates the system once and solves one bordered system, whatever the trace's stage, then reads both. This is
 the only loop of a trace. So traces that a GPU runs side by side, one per thread, evaluate their systems together: one that
 needs another correction, a retry or a half step holds no other trace back. `work.iterate` and `work.row` hold the point
-and the border row of the next round.
+and the border row of the next round. `step!!` and `land!!` give `bound` and `goal` the same types, so Julia compiles the
+loop once for both.
 
 The functions a round calls are `@inline`: a call copies the whole `Tracer` in and out, which cost host traces of 3-player
 games 10%. A trace calls each from one place, so inlining repeats no code.
@@ -106,19 +100,25 @@ check in it must leave every branch of that caller too: IRVModel's stay games of
         tracer::T,
         round::Round{E},
         bound::Union{Nothing, Bound{E}},
-        goal::Union{StartOnly, OneStep, ToBound},
+        goal::ToBound,
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     home = tracer
     while round.stage != Finished
-        tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
-        solved = false
-        if solves_round(memory, tracer, round.stage, finite)
-            tracer, solved = solve_round!!(memory, tracer, round.stage)
-        end
+        tracer, finite, solved = solve_iterate!!(memory, tracer, round.stage)
         tracer, round = read_round!!(memory, tracer, round, finite, solved, bound, goal)
         tracer = at_home(home, tracer)
     end
     return tracer, round
+end
+
+"""The system at `work.iterate` and the solve of the round at `stage`: the tracer, whether the system is finite, and whether it solved."""
+@inline function solve_iterate!!(memory::TraceMemory, tracer::T, stage::RoundStage)::Tuple{T, Bool, Bool} where {T <: Tracer}
+    tracer, finite = evaluate!!(memory, tracer, stored_view(memory, tracer.work.iterate))
+    solved = false
+    if solves_round(memory, tracer, stage, finite)
+        tracer, solved = solve_round!!(memory, tracer, stage)
+    end
+    return tracer, finite, solved
 end
 
 """
@@ -173,7 +173,7 @@ round's iterate and border row. The shared stages follow the others, so traces o
         finite::Bool,
         solved::Bool,
         bound::Union{Nothing, Bound{E}},
-        goal::Union{StartOnly, OneStep, ToBound},
+        goal::ToBound,
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     (; stage) = round
     if seeks_correction(stage)
@@ -183,7 +183,10 @@ round's iterate and border row. The shared stages follow the others, so traces o
     elseif stage == HalfTurning
         tracer, round = read_half_turn!!(memory, tracer, round, finite, solved, bound)
     elseif stage == Starting
-        tracer, round = read_start!!(memory, tracer, round, finite, solved, bound, goal)
+        tracer, round = read_start!!(memory, tracer, round, finite, solved)
+        if round.stage == Starting
+            tracer, round = after_start!!(goal, memory, tracer, round, bound)
+        end
     else
         tracer, round = read_pin!!(memory, tracer, round, finite, solved)
     end
@@ -203,16 +206,14 @@ round's iterate and border row. The shared stages follow the others, so traces o
 end
 
 """The unit tangent and the orientation sign at the start, or the stop that fails the trace there."""
-@inline function read_start!!(
-        memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool, bound::Union{Nothing, Bound{E}}, goal::Union{StartOnly, OneStep, ToBound},
-    )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+@inline function read_start!!(memory::TraceMemory, tracer::T, round::Round{E}, finite::Bool, solved::Bool)::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     finite || return tracer, finished(round, StartNotFinite)
     solved || return tracer, finished(round, StartSingular)
     viewed = Base.Fix1(stored_view, memory)
     candidate = viewed(tracer.work.candidate)
     @reset tracer.tangent = stored(@into!!(viewed(tracer.tangent) .= candidate ./ metric_norm(viewed(tracer.metric), candidate)))
     @reset tracer.orientation = orientation_sign!(tracer.linear, tracer.algorithm.orientation_check, viewed(tracer.work))
-    return after_start!!(goal, memory, tracer, round, bound)
+    return tracer, round
 end
 
 """
@@ -333,7 +334,7 @@ end
 
 """Move to the accepted point (`accept_point!!`), and go on as `goal` says. A point that moves nowhere ends the rounds."""
 @inline function read_accepted!!(
-        memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}}, goal::Union{StartOnly, OneStep, ToBound},
+        memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}}, goal::ToBound,
     )::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     viewed = Base.Fix1(stored_view, memory)
     # A predictor can move a coordinate near zero while the corrector puts it back; a landing moves onto the bound.
@@ -413,17 +414,13 @@ function pin!!(memory::TraceMemory, tracer::T, coordinate::Integer)::T where {T 
 end
 
 """The trace after the start's tangent, as `goal` says: ended, at the first predictor, or at the bound's pinned correction."""
-function after_start!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
-    return tracer, finished(round, Started)
-end
-
-function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+function after_start!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     on_bound(bound, stored_view(memory, tracer.point)) && return arrived!!(goal, memory, tracer, round, bound)
     return tracer, next_step(goal, tracer, round)
 end
 
 """The trace on its bound: ended, or at the pinned correction there."""
-function arrived!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+function arrived!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     goal.pins || return tracer, finished(round, Landed)
     return pin!!(memory, tracer, bound.coordinate), setproperties(round, (; stage = Pinning))
 end
@@ -435,11 +432,7 @@ function next_step(goal::ToBound, tracer::Tracer, round::Round)::Round
 end
 
 """The trace after an accepted step, as `goal` says: ended, at the next step's predictor, or at the bound's pinned correction."""
-function after_step!!(::Union{StartOnly, OneStep}, ::TraceMemory, tracer::T, round::Round{E}, ::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
-    return tracer, finished(round, Stepped)
-end
-
-function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Bound{E})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
+function after_step!!(goal::ToBound, memory::TraceMemory, tracer::T, round::Round{E}, bound::Union{Nothing, Bound{E}})::Tuple{T, Round{E}} where {E <: Real, T <: Tracer{E}}
     point = stored_view(memory, tracer.point)
     goes_on = goal.each_step(point, tracer.steps, accepted_step(round))
     on_bound(bound, point) && return arrived!!(goal, memory, tracer, round, bound)

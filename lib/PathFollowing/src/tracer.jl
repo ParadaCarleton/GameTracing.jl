@@ -243,7 +243,8 @@ end
 `@noinline`, as `step!!` and `land!!` are: inlined, Julia 1.14 cannot compile a kernel that tests their result twice.
 """
 @noinline function started(memory::TraceMemory, tracer::T)::Result{T, StepFailure.Type{E}} where {E <: Real, T <: Tracer{E}}
-    tracer, round = run_rounds!!(memory, tracer, Round{E}(Starting), nothing, StartOnly())
+    tracer, finite, solved = solve_iterate!!(memory, tracer, Starting)
+    tracer, round = read_start!!(memory, tracer, Round{E}(Starting), finite, solved)
     step_failed(round) && return Err(step_failure(round))
     return Ok(tracer)
 end
@@ -297,8 +298,9 @@ A tracer in group memory takes its `GroupMemory` first; any other takes none.
     check_memory(memory, tracer)
     on_bound(bound, stored_view(memory, tracer.point)) && throw(ArgumentError(lazy"the point lies on the bound $bound"))
     tracer, round = predict!!(memory, tracer, Round{E}(Predicting), bound)
-    tracer, round = run_rounds!!(memory, tracer, round, bound, OneStep())
-    step_failed(round) && return tracer, Err(step_failure(round))
+    # A trace with room for one more step: the types of `land!!`'s trace, so both run one compiled loop.
+    tracer, round = run_rounds!!(memory, tracer, round, bound, ToBound(every_step, tracer.steps + 1, false))
+    step_failed(round) && round.stop != StepsSpent && return tracer, Err(step_failure(round))
     return tracer, Ok(accepted_step(round))
 end
 
@@ -424,7 +426,8 @@ function pinned_correction!!(memory::TraceMemory, tracer::T, coordinate::Integer
     check_memory(memory, tracer)
     # Constant message: a GPU cannot build an interpolated one.
     checkindex(Bool, eachindex(stored_view(memory, tracer.point)), coordinate) || throw(ArgumentError("the pinned coordinate lies among the point's"))
-    tracer, round = run_rounds!!(memory, pin!!(memory, tracer, coordinate), Round{E}(Pinning), nothing, OneStep())
+    tracer, finite, solved = solve_iterate!!(memory, pin!!(memory, tracer, coordinate), Pinning)
+    tracer, round = read_pin!!(memory, tracer, Round{E}(Pinning), finite, solved)
     return tracer, round.attempt.refusal
 end
 

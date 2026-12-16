@@ -343,18 +343,6 @@ function PathFollowing.freeze_metric!!(frozen::F, point::AbstractVector{E})::F w
 end
 
 """
-Group arrays change in place, so `frozen` itself, its arrays written, is the result. Rebuilt from the writes' results, each
-array's place would be state of a GPU's trace loop: IRVModel's stay games then take 5% longer.
-"""
-function PathFollowing.freeze_metric!!(frozen::F, point::GroupVector{E})::F where {E <: Real, F <: FrozenFisher{<:FisherMetric, E, <:GroupVector{E}}}
-    (; metric) = frozen
-    @into!! frozen.point .= point
-    frozen_probabilities!!(frozen.probabilities, frozen.references, point, metric.ranges)
-    @into!! frozen.root .= precision_dot_root(metric, last(point))
-    return frozen
-end
-
-"""
 `probabilities` and `references` holding each strategy's probability by its logit and each player's reference probability
 at a point `[w; λ]`, over the players of `ranges` (`logit_ranges`). This loop takes each `log_normalizer` once.
 """

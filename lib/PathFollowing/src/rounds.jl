@@ -98,8 +98,10 @@ and the border row of the next round.
 
 The functions a round calls are `@inline`: a call copies the whole `Tracer` in and out, which cost host traces of 3-player
 games 10%. A trace calls each from one place, so inlining repeats no code.
+`@noinline` keeps the loop its own function in GPU kernels. Inlined into a caller, it runs out of registers, and each bounds
+check in it must leave every branch of that caller too: 6-filer stay games of IRVModel then take 23% longer.
 """
-function run_rounds!!(
+@noinline function run_rounds!!(
         memory::TraceMemory,
         tracer::T,
         round::Round{E},
